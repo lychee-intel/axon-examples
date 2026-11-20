@@ -1,6 +1,6 @@
 # Dart 与 Flutter API 手册
 
-适用于 ABI 0.10.x 的 `axon_dart` 包，导入 `package:axon_dart/axon.dart`。原生调用大多同步执行，数据结果通过 Dart Stream 异步交付。设备查询和配置返回时不代表已经收到样本。公共类型与约束见[数据约定](types.md)。
+适用于当前源码版 `axon_dart`，导入 `package:axon_dart/axon.dart`，需配套重建的原生库；已发布的 0.10.3 不含本轮新增接口。设备与配置调用同步执行，通知通过 Dart Stream 交付；AXF 读取和导出在 worker isolate 中执行。公共类型与约束见[数据约定](types.md)。
 
 ## 创建与配置
 
@@ -23,6 +23,7 @@ LycheeProviderOptions({int transportFlags = 15, int tcpPort = 31200,
 | 接口 | 返回值 | 说明 |
 | --- | --- | --- |
 | `devices()` | `List<DeviceInfo>` | 当前设备快照，可为空 |
+| `watchDevices()` | `Stream<List<DeviceInfo>>` | 初始不可变快照与后续设备变化；暂停时只保留最新快照 |
 | `deviceStreams(String serial)` | `List<DeviceStreamInfo>` | 流描述，含采样模式、采样率和通道数 |
 | `deviceStreamChannels(String serial, String streamId)` | `List<DeviceStreamChannelInfo>` | 通道顺序、名称、单位和 gain |
 | `deviceStreamMetadata(String serial, String streamId)` | `Map<String,String>` | 复制的扩展信息 |
@@ -57,6 +58,8 @@ AxonSubscription pipeline.subscribe({int deliveryMask = axonDeliveryAll})
 | --- | --- | --- |
 | `signal` | `Stream<SampleBlock>` | 来源的时域样本，名字 signal 不代表频段分析 |
 | `events` | `Stream<AxonEvent>` | 实验事件 |
+| `diagnostics` | `Stream<SessionDiagnostic>` | 生命周期、连续性、丢帧与处理失败 |
+| `attentionScoreStream` | `Stream<AttentionScoreEvent>` | 注意力计算结果与状态 |
 | `spectrum` | `Stream<SpectrumBlock>` | 频谱 |
 | `bandPower` | `Stream<SignalBlock>` | 频段功率 |
 | `cognitive` | `Stream<CognitiveMetrics>` | 认知指标 |
@@ -66,7 +69,7 @@ AxonSubscription pipeline.subscribe({int deliveryMask = axonDeliveryAll})
 
 每个 Dart listener 独立缓冲；样本和各分析/事件队列最多保留 64 项，暂停后超过容量丢弃最旧项。AxonSubscription 的 `dataDroppedCount`、`eventDroppedCount`、`spectrumDroppedCount`、`signalDroppedCount`、`cognitiveDroppedCount`、`qualityDroppedCount` 汇总对应消费者丢弃情况。
 
-`pollEvents({int maxEvents = 64})` 返回诊断列表，区别于 events 注释流。SampleBlock 的 startTimestamp、sampleOffsetsUs 使用微秒，data 为按帧交错的样本；详见[数据布局](types.md#sampleblock-与事件)。
+使用 `diagnostics.listen(...)` 监听诊断，`kind`、`stage` 等为枚举，不适用的变体字段为 null，未知数值保留在 raw 字段中；`diagnosticDroppedCount` 记录 Dart 消费者丢弃。旧 `pollEvents()` 与 `pollAttentionScores()` 已移除。SampleBlock 的 startTimestamp、sampleOffsetsUs 使用微秒，data 为按帧交错的样本；详见[数据布局](types.md#sampleblock-与事件)。
 
 ## 滤波与分析配置
 
@@ -95,7 +98,7 @@ hop 为 null 时使用半窗口。clipLow 与 clipHigh 必须同时给出或同�
 
 `raw.startRecording(String path, {Map<String,Object?>? metadata})` 和管线的同名方法返回 RecordingHandle。处理后订阅不能直接作为录制来源，改用其管线。
 
-RecordingHandle 提供 `state`、`pushEvent({required int onset, int duration = 0, required String eventType, String description = ''})`、`RecordingResult finish()`、`abort()`、`dispose()`。onset 为绝对 epoch 微秒；duration 为非负微秒时长。finish 返回 path、Duration duration、totalSamples、numChannels、sampleRateHz、startTimestamp、endTimestamp 和 nullable lastSampleTimestamp。
+RecordingHandle 提供枚举 `RecordingState state`、`pushEvent({required int onset, int duration = 0, required String eventType, String description = ''})`、`RecordingResult finish()`、`abort()`、`dispose()`。onset 为绝对 epoch 微秒；duration 为非负微秒时长。finish 返回 path、Duration duration、totalSamples、numChannels、sampleRateHz、startTimestamp、endTimestamp 和 nullable lastSampleTimestamp。
 
 以下是可放入 Dart 入口文件的完整示例，使用 Lychee BCI100 厂商模拟器读取三块数据并保存。`sample.axf` 为输出文件，原生库须已部署。
 
@@ -144,32 +147,36 @@ timeout 是 Dart Stream 的等待策略，不会自动保存录制。发生异�
 
 ## AXF 读取、写入与导出
 
-`AxfReader.open(String path, {DynamicLibrary? library})` 返回独立 reader，无需 Axon。它提供：
+`await AxfReader.open(String path, {String? libraryPath})` 返回独立 reader，无需 Axon；原生句柄归 worker 所有。它提供：
 
 | 接口 | 返回值 |
 | --- | --- |
-| `info()` / `readEvents()` / `verify()` | AxfInfo / List<AxonEvent> / bool |
-| `readBlock(int timestamp)` | 精确起始时间匹配的首块 |
-| `readBlockByIndex(int index)` | 零起始逻辑块，返回 AxfBlock |
-| `readRange(int start, int end)` | List<AxfBlock>，按起始时间筛选完整块 |
-| `readBlocks(int start, int end, {int batchSize=64})` | Iterable<AxfBlock>，有界批次，batchSize > 0 |
-| `close()` / `dispose()` | 幂等释放 |
+| `info()` / `readEvents()` / `verify()` | Future<AxfInfo> / Future<List<AxonEvent>> / Future<bool> |
+| `readBlock(int timestamp)` | Future<AxfBlock>，精确起始时间匹配的首块 |
+| `readBlockByIndex(int index)` | Future<AxfBlock>，零起始逻辑块 |
+| `readRange(int start, int end)` | Future<List<AxfBlock>>，按起始时间筛选完整块 |
+| `readBlocks(int start, int end, {int batchSize=64})` | Stream<AxfBlock>，按需读取有界批次，暂停或取消后不继续预取 |
+| `close()` / `dispose()` | Future<void>，幂等释放并等待 worker 退出 |
 
-范围为 `[start,end)`，不裁剪块内样本；遍历时保持 reader 有效并串行使用。
+范围为 `[start,end)`，不裁剪块内样本；遍历使用 `await for`，最后 `await reader.close()`。需要显式阻塞原语时使用 `AxfReaderSync`，支持注入 DynamicLibrary；reader 同时有 Finalizer 兜底释放。
 
-`AxfWriter.create(String path, List<AxfStreamDefinition> streams, {AxfWriterOptions? options, DynamicLibrary? library})` 创建/截断文件。AxfStreamDefinition 要求 id、name、sampleRateHz、channels；kind 默认 0，samplingMode 默认 0，metadata 为 `Map<String,String>?`。通道使用 AxfChannelDefinition，要求 name、label、unit。
+`AxfWriter.create(String path, List<AxfStreamDefinition> streams, {AxfWriterOptions? options, DynamicLibrary? library})` 创建/截断文件。AxfStreamDefinition 要求 id、name、sampleRateHz、channels；kind 使用 StreamKind，samplingMode 使用 SamplingMode，metadata 为 `Map<String,String>?`。通道使用 AxfChannelDefinition，要求 name、label、unit。writer 是同步的增量写入原语。
 
 writer 提供 `writeBlock`、`pushEvent`、`flush`、`finish`、`close` / `dispose`。writeBlock 的位置参数为 streamId、startTimestamp、numFrames、samples，可通过命名参数 sampleOffsetsUs 传不规则帧时间。样本数必须等于帧数×通道数；文件 id 为 uint16。options 默认 zstd 压缩和 f32 样本；显式 finish 才完成文件，close 不自动保存或删除。
 
-Axon 提供同步导出：
+AxfExporter 提供异步导出，无需 Axon：
 
-- `exportAxfStream(String axfPath, int streamId, AxfExportFormat format, String outputPath)`：edf/bdf/csv 单流导出，注意 format 位于 outputPath 前。
-- `exportAxfXdf(String axfPath, String outputPath)`：整份录制，输出文件须不存在。
-- `exportAxfGbt47127(String axfPath, String datasetDirectory, {void Function(AxfExportProgress)? onProgress})`：同步进度回调不可重入 SDK。
+- `await AxfExporter.exportStream(axfPath, streamId, format, outputPath)`：edf/bdf/csv 单流导出，format 位于 outputPath 前。
+- `await AxfExporter.exportXdf(axfPath, outputPath)`：整份录制，输出文件须不存在。
+- `await AxfExporter.exportGbt47127(axfPath, datasetDirectory, onProgress: ...)`：worker 执行导出，主 isolate 接收进度，回调异常由 Future 报告。
+
+上述方法可传 libraryPath。显式阻塞版本为 AxfExporterSync；旧 Axon.exportAxf* 方法已移除。
 
 ## LSL 与健康通知
 
 原始订阅与管线提供 `startLsl({LslPublishOptions? options}) -> LslPublisher`。`LslPublishOptions(name: ..., queueCapacity: 64)` 的名称可省略，队列容量为正。publisher 提供 status、stop()、dispose()；status 包含发布状态、名称、sourceId、logicalId、publishedFrames、rejectedBlocks、error。发布失败不会因为 stop 变回成功。
+
+`publisher.stateChanges` 提供初始状态与实际状态变化，`await publisher.done` 等待终态，包括来源关闭或异步失败。通知中的计数为转换时刻快照，最新计数查询 status。
 
 `axon.healthSnapshot() -> HealthSnapshot` 返回复制的不可变快照；`axon.transportStatus -> Stream<TransportStatusEvent>` 提供变化。先 listen，再 start/查询初始快照，通知不补发历史。Dart listener 的 cancel 需要 await，最后 dispose Axon。snapshot 含 health、providers；provider 含 providerId、health、categories，类别含 transport、health、detail。
 
@@ -199,8 +206,8 @@ void main() {
 }
 ```
 
-窗口长度为 4–65536 点的 2 的幂，单通道。status 为 0 可用、1 点数不足、
-2 非有限样本、3 平线、4 数值失败；不可用指标为 null，有效零值为 0。
+窗口长度为 4–65536 点的 2 的幂，单通道。status 使用 OfflineEegWindowStatus 枚举，
+rawStatus 保留原始数值；不可用指标为 null，有效零值为 0。
 clippedFraction/transientFraction 只有启用相应阈值时可用。
 PSD 单位为输入单位平方/Hz，含 DC/Nyquist；Powers 单位为输入单位平方。
 先平均有效窗口的 PSD，再用 spectrumBand 计算频带功率和峰值频率。

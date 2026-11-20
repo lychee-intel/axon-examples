@@ -14,6 +14,8 @@
 
 ## 检查
 
+- Flutter 示例使用原生唤醒的 `attentionScoreStream`、`diagnostics` 和 `watchDevices()`，不引入定时 poll。当前源码还包含 Dart API 的不兼容改造（异步 AXF 和类型化状态）；必须与本轮重建的原生库配套，此前发布的 0.10.3 Pub 包需重新发布后才能运行当前示例。
+
 - Python：在安装匹配绑定的环境中执行 `python -m unittest discover -s python/tests -v`；设置 `AXON_RUN_NATIVE_TESTS=1` 后包含原生集成测试。
 - .NET：执行 `dotnet build dotnet/src/LycheeMonitor.csproj` 与 `dotnet test dotnet/tests/WaveformBufferTests.csproj`。
 - 交付前对本次改动执行 `git diff --check`，报告实际运行的检查与未覆盖的平台。

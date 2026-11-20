@@ -45,10 +45,13 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   AxonSubscription? _session;
   AxonProcessingPipeline? _attentionPipeline;
   AxonSubscription? _attentionSession;
-  Timer? _attentionTimer;
+  StreamSubscription<AttentionScoreEvent>? _attentionSub;
   final _attention = AttentionScoreHistory();
   AxonSimulator? _simulator;
   StreamSubscription<SampleBlock>? _dataSub;
+  StreamSubscription<SessionDiagnostic>? _diagnosticSub;
+  StreamSubscription<List<DeviceInfo>>? _deviceSub;
+  List<DeviceInfo> _devices = const [];
   bool _running = false;
   _DataSource _dataSource = _DataSource.simulator;
   int _numChannels = 3;
@@ -65,6 +68,11 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   void initState() {
     super.initState();
     _axon = Axon();
+    _axon.start();
+    _deviceSub = _axon.watchDevices().listen(
+      (devices) => _devices = devices,
+      onError: (Object error, StackTrace stack) => debugPrint('device watch: $error'),
+    );
   }
 
   void _start() {
@@ -92,7 +100,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
         }(),
         _DataSource.lychee => () {
           _axon.start();
-          final devices = _axon.devices();
+          final devices = _devices;
           if (devices.isEmpty) throw StateError('尚未发现已连接设备');
           return devices.first.serial;
         }(),
@@ -117,6 +125,9 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
       }
       final session = pipeline.subscribe();
       _session = session;
+      _diagnosticSub = session.diagnostics.listen((event) {
+        debugPrint('axon ${event.stage}: ${event.kind} ${event.diagnostic}');
+      });
       // 默认频谱配置：fft 1024、hop 512（50% 重叠）、Hann、symmetric、Amplitude 刻度。
       session.configureSpectrum(fftSize: 1024, hop: 512);
       // 默认信号分析配置：与频谱同参数，selectedChannel 跟随当前通道。
@@ -153,19 +164,18 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
       // The score uses every EEG channel on its own unfiltered branch.
       final pipeline = deviceSession.createPipeline(streamId);
       _attentionPipeline = pipeline;
-      final subscription = pipeline.subscribe();
+      final subscription = pipeline.subscribe(
+        deliveryMask: DeliveryKinds.attentionScore,
+      );
       _attentionSession = subscription;
-      subscription.configureAttentionScore();
-      _attentionTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
-        try {
-          for (final event in subscription.pollAttentionScores()) {
-            _attention.add(event);
-          }
-        } catch (error) {
+      _attentionSub = subscription.attentionScoreStream.listen(
+        _attention.add,
+        onError: (Object error, StackTrace stack) {
           _closeAttention();
           _attention.fail('$error');
-        }
-      });
+        },
+      );
+      subscription.configureAttentionScore();
     } catch (error) {
       _closeAttention();
       _attention.fail('$error');
@@ -173,8 +183,8 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   }
 
   void _closeAttention() {
-    _attentionTimer?.cancel();
-    _attentionTimer = null;
+    _attentionSub?.cancel();
+    _attentionSub = null;
     _attentionSession?.dispose();
     _attentionSession = null;
     _attentionPipeline?.dispose();
@@ -182,6 +192,8 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   }
 
   void _stop() {
+    _diagnosticSub?.cancel();
+    _diagnosticSub = null;
     _closeAttention();
     _attention.stop();
     _dataSub?.cancel();
@@ -218,6 +230,8 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
 
   @override
   void dispose() {
+    _deviceSub?.cancel();
+    _diagnosticSub?.cancel();
     _closeAttention();
     _attention.dispose();
     _dataSub?.cancel();

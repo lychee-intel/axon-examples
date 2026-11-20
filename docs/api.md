@@ -123,9 +123,9 @@ Python、Dart 与 .NET 提供 `AxfReader` 查询描述、metadata、事件与样
 
 | 导出目标 | Python | Dart | .NET |
 | --- | --- | --- | --- |
-| 单流 EDF/BDF/CSV | `axon.export_axf_stream(...)` | `axon.exportAxfStream(...)` | `AxfExporter.ExportStream(...)` |
-| 整份 XDF | `axon.export_axf_xdf(...)` | `axon.exportAxfXdf(...)` | `AxfExporter.ExportXdf(...)` |
-| GB/T 47127 数据集 | `axon.export_axf_gbt47127(...)` | `axon.exportAxfGbt47127(...)` | `AxfExporter.ExportGbt47127(...)` |
+| 单流 EDF/BDF/CSV | `axon.export_axf_stream(...)` | `await AxfExporter.exportStream(...)` | `AxfExporter.ExportStream(...)` |
+| 整份 XDF | `axon.export_axf_xdf(...)` | `await AxfExporter.exportXdf(...)` | `AxfExporter.ExportXdf(...)` |
+| GB/T 47127 数据集 | `axon.export_axf_gbt47127(...)` | `await AxfExporter.exportGbt47127(...)` | `AxfExporter.ExportGbt47127(...)` |
 
 AXF 文件流编号是文件内的数值 id，区别于实时流的字符串 stream id；导出前查询文件描述。XDF 为离线转换，无需加载 liblsl，输出路径须不存在。导出时保留流的采样模式、metadata 和不规则帧时间；不要将多流文件当作单流导出。
 
