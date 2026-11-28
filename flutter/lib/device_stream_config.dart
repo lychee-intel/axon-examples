@@ -4,7 +4,8 @@ import 'package:axon_dart/axon.dart';
 DeviceStreamInfo selectDemoStream(List<DeviceStreamInfo> streams) {
   if (streams.isEmpty) throw StateError('Device has no streams');
   for (final stream in streams) {
-    if (stream.kind == 0 && stream.samplingMode == SamplingMode.uniform) {
+    if (stream.kind == StreamKind.eeg &&
+        stream.samplingMode == SamplingMode.uniform) {
       return stream;
     }
   }

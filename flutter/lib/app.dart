@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:axon_dart/axon.dart';
 import 'package:flutter/material.dart';
 
@@ -8,6 +9,7 @@ import 'waveform.dart';
 import 'filter_config.dart';
 import 'device_stream_config.dart';
 import 'attention_score.dart';
+import 'ble_provisioning.dart';
 
 /// 数据源：协议模拟器 / EEG 分数模拟器 / 力之真实数据。
 enum _DataSource { simulator, eegSimulator, lychee }
@@ -32,7 +34,9 @@ class AxonDemoApp extends StatelessWidget {
 
 /// 主屏幕：启停按钮、通道选择和实时分析画布。
 class AxonDemoScreen extends StatefulWidget {
-  const AxonDemoScreen({super.key});
+  const AxonDemoScreen({super.key, this.createAxon = Axon.new});
+
+  final Axon Function() createAxon;
 
   @override
   State<AxonDemoScreen> createState() => _AxonDemoScreenState();
@@ -52,6 +56,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   StreamSubscription<SessionDiagnostic>? _diagnosticSub;
   StreamSubscription<List<DeviceInfo>>? _deviceSub;
   List<DeviceInfo> _devices = const [];
+  String? _selectedDeviceSerial;
   bool _running = false;
   _DataSource _dataSource = _DataSource.simulator;
   int _numChannels = 3;
@@ -64,14 +69,26 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   /// Dart 侧维护的滤波器链（每次 start 时重建 native pipeline）。
   final List<FilterEntry> _filters = [FilterEntry()]; // 默认带一个 40Hz 低通
 
+  String? get _connectedDeviceSerial {
+    final serial = _selectedDeviceSerial;
+    return _devices.any((device) => device.serial == serial) ? serial : null;
+  }
+
   @override
   void initState() {
     super.initState();
-    _axon = Axon();
+    _axon = widget.createAxon();
     _axon.start();
     _deviceSub = _axon.watchDevices().listen(
-      (devices) => _devices = devices,
-      onError: (Object error, StackTrace stack) => debugPrint('device watch: $error'),
+      (devices) {
+        if (!mounted) return;
+        setState(() {
+          _devices = devices;
+          if (!_running) _selectedDeviceSerial = _connectedDeviceSerial;
+        });
+      },
+      onError: (Object error, StackTrace stack) =>
+          debugPrint('device watch: $error'),
     );
   }
 
@@ -100,9 +117,9 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
         }(),
         _DataSource.lychee => () {
           _axon.start();
-          final devices = _devices;
-          if (devices.isEmpty) throw StateError('尚未发现已连接设备');
-          return devices.first.serial;
+          final selected = _connectedDeviceSerial;
+          if (selected == null) throw StateError('请选择已连接设备');
+          return selected;
         }(),
       };
       final stream = selectDemoStream(_axon.deviceStreams(serial));
@@ -131,7 +148,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
       // 默认频谱配置：fft 1024、hop 512（50% 重叠）、Hann、symmetric、Amplitude 刻度。
       session.configureSpectrum(fftSize: 1024, hop: 512);
       // 默认信号分析配置：与频谱同参数，selectedChannel 跟随当前通道。
-      session.configureSignal(
+      session.configureBandPower(
         fftSize: 1024,
         hop: 512,
         selectedChannel: _channel,
@@ -165,7 +182,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
       final pipeline = deviceSession.createPipeline(streamId);
       _attentionPipeline = pipeline;
       final subscription = pipeline.subscribe(
-        deliveryMask: DeliveryKinds.attentionScore,
+        deliveryKinds: {DeliveryKind.attentionScore},
       );
       _attentionSession = subscription;
       _attentionSub = subscription.attentionScoreStream.listen(
@@ -206,7 +223,10 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
     _deviceSession = null;
     _simulator?.stop();
     _simulator = null;
-    setState(() => _running = false);
+    setState(() {
+      _running = false;
+      _selectedDeviceSerial = _connectedDeviceSerial;
+    });
   }
 
   void _showMessage(String msg) {
@@ -246,10 +266,26 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final useConnectedDevice = _dataSource == _DataSource.lychee;
+    final connectedSerial = _connectedDeviceSerial;
+    final canStart =
+        !_running && (!useConnectedDevice || connectedSerial != null);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Axon EEG Demo'),
         actions: [
+          if (Platform.isWindows)
+            IconButton(
+              onPressed: _running
+                  ? null
+                  : () => showDialog<void>(
+                      context: context,
+                      barrierDismissible: false,
+                      builder: (_) => const BleProvisioningDialog(),
+                    ),
+              icon: const Icon(Icons.bluetooth_searching),
+              tooltip: '蓝牙配网',
+            ),
           IconButton(
             onPressed: _openFilterSheet,
             icon: const Icon(Icons.tune),
@@ -267,7 +303,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 FilledButton.icon(
-                  onPressed: _running ? null : _start,
+                  onPressed: canStart ? _start : null,
                   icon: const Icon(Icons.play_arrow),
                   label: const Text('开始'),
                 ),
@@ -309,6 +345,41 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
                           });
                         },
                 ),
+                if (useConnectedDevice)
+                  Tooltip(
+                    message: '已连接设备',
+                    child: SizedBox(
+                      width: 256,
+                      child: DropdownButton<String>(
+                        isExpanded: true,
+                        menuMaxHeight: 280,
+                        value: connectedSerial,
+                        hint: const Text('选择已连接设备'),
+                        disabledHint: Text(
+                          _running && _selectedDeviceSerial != null
+                              ? '$_selectedDeviceSerial（已断开）'
+                              : '暂无已连接设备',
+                        ),
+                        items: [
+                          for (final device in _devices)
+                            DropdownMenuItem(
+                              value: device.serial,
+                              child: Text(
+                                device.name.isEmpty
+                                    ? device.serial
+                                    : '${device.name} · ${device.serial}',
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                        ],
+                        onChanged: _running || _devices.isEmpty
+                            ? null
+                            : (serial) => setState(
+                                () => _selectedDeviceSerial = serial,
+                              ),
+                      ),
+                    ),
+                  ),
                 if (_running)
                   DropdownButton<int>(
                     value: _channel,
@@ -326,7 +397,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
                       if (v == null) return;
                       setState(() => _channel = v);
                       // 信号分析跟随当前通道
-                      _session?.configureSignal(
+                      _session?.configureBandPower(
                         fftSize: 1024,
                         hop: 512,
                         selectedChannel: v,

@@ -16,7 +16,7 @@ void main() {
       home: WaveformCanvas(stream: controller.stream, numChannels: 1),
     ));
     controller.add(SampleBlock(startTimestamp: 0, sampleRateHz: 250, numChannels: 1,
-        numSamples: 100, data: Float32List(100)));
+        frameCount: 100, data: Float32List(100)));
     await tester.pump();
     expect(find.byType(CustomPaint), findsOneWidget);
     controller.close();

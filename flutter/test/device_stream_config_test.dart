@@ -7,8 +7,8 @@ void main() {
     const motion = DeviceStreamInfo(
       id: 'motion',
       displayName: 'Motion',
-      kind: 9,
-      availability: 1,
+      kind: StreamKind.motion,
+      availability: StreamAvailability.unavailable,
       sampleRateHz: 100,
       numChannels: 6,
       samplingMode: SamplingMode.irregular,
@@ -16,8 +16,8 @@ void main() {
     const eeg = DeviceStreamInfo(
       id: 'eeg',
       displayName: 'EEG',
-      kind: 0,
-      availability: 1,
+      kind: StreamKind.eeg,
+      availability: StreamAvailability.unavailable,
       sampleRateHz: 512,
       numChannels: 8,
     );
@@ -33,8 +33,8 @@ void main() {
     const motion = DeviceStreamInfo(
       id: 'motion',
       displayName: 'Motion',
-      kind: 9,
-      availability: 1,
+      kind: StreamKind.motion,
+      availability: StreamAvailability.unavailable,
       sampleRateHz: 100,
       numChannels: 6,
       samplingMode: SamplingMode.irregular,
@@ -49,7 +49,8 @@ void main() {
 
   test('rejects irregular EEG instead of assuming a nominal time axis', () {
     const eeg = DeviceStreamInfo(
-      id: 'eeg', displayName: 'EEG', kind: 0, availability: 1,
+      id: 'eeg', displayName: 'EEG', kind: StreamKind.eeg,
+      availability: StreamAvailability.unavailable,
       sampleRateHz: 250, numChannels: 3,
       samplingMode: SamplingMode.irregular,
     );

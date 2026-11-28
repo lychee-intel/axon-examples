@@ -28,7 +28,7 @@
       "cwd": "${workspaceFolder}/flutter",
       "toolArgs": [
         "-d", "windows",
-        "--dart-define=AXON_LIB_PATH=D:/code/Rust/axon/target/debug/axon.dll"
+        "--dart-define=AXON_LIB_PATH=${workspaceFolder}/../axon/outputs/native/windows/debug/axon.dll"
       ]
     },
     {
