@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:axon_dart/axon.dart';
@@ -24,12 +25,14 @@ class WaveformCanvas extends StatefulWidget {
     required this.stream,
     required this.numChannels,
     this.channelLabels,
+    this.channelUnits = const [],
     this.maxSeconds = 4,
   });
 
   final Stream<SampleBlock> stream;
   final int numChannels;
   final List<String>? channelLabels;
+  final List<String> channelUnits;
   final int maxSeconds;
 
   @override
@@ -219,7 +222,7 @@ class _WaveformCanvasState extends State<WaveformCanvas> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return RepaintBoundary(
+    final chart = RepaintBoundary(
       child: CustomPaint(
         painter: _WaveformPainter(
           channels: _channels,
@@ -227,11 +230,21 @@ class _WaveformCanvasState extends State<WaveformCanvas> {
           maxSeconds: widget.maxSeconds,
           frame: _frame,
           channelLabels: widget.channelLabels,
+          channelUnits: widget.channelUnits,
           baselineColor: scheme.outlineVariant,
           textColor: scheme.onSurfaceVariant,
         ),
         size: Size.infinite,
       ),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final minHeight = _channels.length * 56.0 + 24;
+        if (constraints.maxHeight >= minHeight) return chart;
+        return SingleChildScrollView(
+          child: SizedBox(height: minHeight, child: chart),
+        );
+      },
     );
   }
 }
@@ -243,6 +256,7 @@ class _WaveformPainter extends CustomPainter {
     required this.maxSeconds,
     required this.frame,
     this.channelLabels,
+    required this.channelUnits,
     required this.baselineColor,
     required this.textColor,
   });
@@ -252,13 +266,14 @@ class _WaveformPainter extends CustomPainter {
   final int maxSeconds;
   final int frame;
   final List<String>? channelLabels;
+  final List<String> channelUnits;
   final Color baselineColor;
   final Color textColor;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const leftPad = 48.0;
-    const bottomPad = 20.0;
+    const leftPad = 108.0;
+    const bottomPad = 22.0;
     const topPad = 2.0;
     final plotW = size.width - leftPad;
     final nch = channels.length;
@@ -278,7 +293,9 @@ class _WaveformPainter extends CustomPainter {
         canvas.drawLine(
           Offset(leftPad, trackTop),
           Offset(size.width, trackTop),
-          Paint()..color = baselineColor..strokeWidth = 0.5,
+          Paint()
+            ..color = baselineColor
+            ..strokeWidth = 0.5,
         );
       }
 
@@ -286,7 +303,9 @@ class _WaveformPainter extends CustomPainter {
       canvas.drawLine(
         Offset(leftPad, trackMid),
         Offset(size.width, trackMid),
-        Paint()..color = const Color(0x4D4D4D4D)..strokeWidth = 0.5,
+        Paint()
+          ..color = const Color(0x4D4D4D4D)
+          ..strokeWidth = 0.5,
       );
 
       // 通道标签
@@ -295,29 +314,75 @@ class _WaveformPainter extends CustomPainter {
           : 'Ch${c + 1}';
       final labelPainter = TextPainter(
         text: TextSpan(
-          text: label,
+          text: [
+            label,
+            if (c < channelUnits.length && channelUnits[c].isNotEmpty)
+              channelUnits[c],
+          ].join('\n'),
           style: TextStyle(fontSize: 9, color: color),
         ),
         textDirection: ui.TextDirection.ltr,
-      )..layout();
-      labelPainter.paint(
-        canvas,
-        Offset(2, trackMid - labelPainter.height / 2),
-      );
+        maxLines: 2,
+        ellipsis: '…',
+      )..layout(maxWidth: 52);
+      labelPainter.paint(canvas, Offset(2, trackMid - labelPainter.height / 2));
 
       if (len < 2) continue;
 
       // 使用环形缓冲区增量维护的 min/max（O(1)，无需全量扫描）
-      var chMin = data.min;
-      var chMax = data.max;
-      if (!chMin.isFinite || !chMax.isFinite) continue;
-      if ((chMax - chMin).abs() < 1e-12) {
-        chMin -= 1.0;
-        chMax += 1.0;
-      }
+      final peak = math.max(data.min.abs(), data.max.abs());
+      if (!peak.isFinite) continue;
+      // 每通道使用独立的对称量程，按 1、2、5、10 分档，减少刻度跳动。
+      final magnitude = peak == 0
+          ? 1.0
+          : math.pow(10, (math.log(peak) / math.ln10).floor()).toDouble();
+      final normalized = peak / magnitude;
+      final step = normalized <= 1
+          ? 1
+          : normalized <= 2
+          ? 2
+          : normalized <= 5
+          ? 5
+          : 10;
+      final chMax = step * magnitude;
+      final chMin = -chMax;
       final range = chMax - chMin;
-      final usableH = trackH * 0.8;
+      final usableH = trackH - 16;
       final padY = (trackH - usableH) / 2;
+      double yFor(double value) =>
+          trackTop + padY + (chMax - value) / range * usableH;
+
+      final axisPaint = Paint()..color = baselineColor;
+      canvas.drawLine(
+        Offset(leftPad, yFor(chMin)),
+        Offset(leftPad, yFor(chMax)),
+        axisPaint,
+      );
+      final divisions = trackH >= 120 ? 2 : 1;
+      for (var i = -divisions; i <= divisions; i++) {
+        final value = chMax * i / divisions;
+        final y = yFor(value);
+        final label = value == 0
+            ? '0'
+            : value.abs() < 0.01 || value.abs() >= 10000
+            ? value.toStringAsExponential(1).replaceFirst('.0e', 'e')
+            : double.parse(
+                value.toStringAsPrecision(3),
+              ).toString().replaceFirst(RegExp(r'\.0$'), '');
+        final tick = TextPainter(
+          text: TextSpan(
+            text: label,
+            style: TextStyle(fontSize: 10, color: textColor),
+          ),
+          textDirection: ui.TextDirection.ltr,
+        )..layout();
+        tick.paint(
+          canvas,
+          Offset(leftPad - 7 - tick.width, y - tick.height / 2),
+        );
+        tick.dispose();
+        canvas.drawLine(Offset(leftPad - 4, y), Offset(leftPad, y), axisPaint);
+      }
 
       final trace = Paint()
         ..color = color
@@ -347,8 +412,8 @@ class _WaveformPainter extends CustomPainter {
             if (v > pMax) pMax = v;
           }
           final x = leftPad + px * plotW / pixelCount;
-          final yMin = trackTop + padY + (1 - (pMin - chMin) / range) * usableH;
-          final yMax = trackTop + padY + (1 - (pMax - chMin) / range) * usableH;
+          final yMin = yFor(pMin);
+          final yMax = yFor(pMax);
           if (first) {
             path.moveTo(x, yMin);
             first = false;
@@ -362,7 +427,7 @@ class _WaveformPainter extends CustomPainter {
       } else {
         for (var i = 0; i < len; i++) {
           final x = leftPad + i * stepX;
-          final y = trackTop + padY + (1 - (data[i] - chMin) / range) * usableH;
+          final y = yFor(data[i]);
           if (i == 0) {
             path.moveTo(x, y);
           } else {
@@ -374,11 +439,13 @@ class _WaveformPainter extends CustomPainter {
     }
 
     // ── 底部时间轴 ──
-    final axisY = size.height - bottomPad + 12;
+    final axisY = size.height - bottomPad;
     canvas.drawLine(
       Offset(leftPad, axisY),
       Offset(size.width, axisY),
-      Paint()..color = const Color(0x80505050)..strokeWidth = 0.5,
+      Paint()
+        ..color = const Color(0x80505050)
+        ..strokeWidth = 0.5,
     );
     final totalSec = maxSeconds.toDouble();
     final tickStep = totalSec <= 4 ? 0.5 : 1.0;
@@ -393,7 +460,9 @@ class _WaveformPainter extends CustomPainter {
         Offset(x, axisY + 4),
         Paint()..color = textColor,
       );
-      final label = tickStep < 1 ? '${sec.toStringAsFixed(1)}s' : '${sec.toInt()}s';
+      final label = tickStep < 1
+          ? '${sec.toStringAsFixed(1)}s'
+          : '${sec.toInt()}s';
       tp.text = TextSpan(text: label, style: tickStyle);
       tp.layout();
       tp.paint(canvas, Offset(x - tp.width / 2, axisY + 5));

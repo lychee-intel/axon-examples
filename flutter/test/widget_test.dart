@@ -6,6 +6,8 @@ import 'package:axon_dart/axon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_demo/app.dart';
 import 'package:flutter_demo/frontal_trends.dart';
+import 'package:flutter_demo/signal_canvas.dart';
+import 'package:flutter_demo/spectrum_canvas.dart';
 import 'package:flutter_demo/waveform.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -22,11 +24,13 @@ void main() {
         if (Platform.isWindows || Platform.isLinux) {
           expect(find.text('连接蓝牙设备'), findsOneWidget);
         }
+        final next = find.widgetWithText(FilledButton, '进入数据采集');
         final start = find.ancestor(
           of: find.text('开始'),
           matching: find.byWidgetPredicate((widget) => widget is FilledButton),
         );
-        expect(tester.widget<FilledButton>(start).onPressed, isNull);
+        expect(tester.widget<FilledButton>(next).onPressed, isNull);
+        expect(start, findsNothing);
 
         Future<void> addSimulator(String option) async {
           await tester.tap(find.text('添加模拟器'));
@@ -43,12 +47,16 @@ void main() {
             tester.widget<DropdownButton<String>>(devices).items!.length;
         await _pumpUntil(tester, () => deviceCount() == 2);
         expect(deviceCount(), 2);
-        expect(tester.widget<FilledButton>(start).onPressed, isNull);
+        expect(tester.widget<FilledButton>(next).onPressed, isNull);
+        expect(start, findsNothing);
         await tester.tap(devices);
         await tester.pumpAndSettle();
         expect(find.textContaining('模拟 · 自定义 EEG'), findsOneWidget);
         await tester.tap(find.textContaining('模拟 · $simulator').last);
         await tester.pumpAndSettle();
+        await tester.tap(next);
+        await tester.pumpAndSettle();
+        expect(devices, findsNothing);
         expect(tester.widget<FilledButton>(start).onPressed, isNotNull);
         await tester.runAsync(() => tester.tap(start));
         await tester.pump();
@@ -78,6 +86,19 @@ void main() {
         expect(block?.sampleRateHz, greaterThan(0));
         if (channelCount == 1) expect(block?.sampleRateHz, 250);
         expect(block?.frameCount, greaterThan(0));
+
+        await tester.tap(find.text('频谱'));
+        await tester.pump();
+        final spectrum = tester.state(find.byType(SpectrumCanvas));
+        await tester.tap(find.text('信号'));
+        await tester.pump();
+        final signal = tester.state(find.byType(SignalCanvas));
+        await tester.tap(find.text('频谱'));
+        await tester.pump();
+        expect(tester.state(find.byType(SpectrumCanvas)), same(spectrum));
+        await tester.tap(find.text('信号'));
+        await tester.pump();
+        expect(tester.state(find.byType(SignalCanvas)), same(signal));
 
         await tester.tap(find.text('趋势'));
         await tester.pump();
@@ -117,8 +138,8 @@ void main() {
               rendered.add(event.timestampUs)) {
             _expectRenderedTrends(event);
             if (channelCount == 19) {
-                expect(find.text('专注相关信号和开始时相近'), findsOneWidget);
-                expect(find.text('疲劳相关信号和开始时相近'), findsOneWidget);
+              expect(find.text('专注相关信号和开始时相近'), findsOneWidget);
+              expect(find.text('疲劳相关信号和开始时相近'), findsOneWidget);
               final timestamp = DateTime.fromMicrosecondsSinceEpoch(
                 event.timestampUs,
                 isUtc: true,
@@ -182,8 +203,12 @@ void main() {
 
         await tester.tap(find.text('停止'));
         await tester.pump();
-        expect(deviceCount(), 2);
         expect(tester.widget<FilledButton>(start).onPressed, isNotNull);
+        await tester.tap(find.byTooltip('返回选择设备'));
+        await tester.pumpAndSettle();
+        expect(deviceCount(), 2);
+        expect(tester.widget<DropdownButton<String>>(devices).value, isNotNull);
+        expect(find.text('趋势'), findsNothing);
         expect(find.text('停止趋势监测'), findsNothing);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(milliseconds: 50));
@@ -214,6 +239,62 @@ void main() {
     await tester.pump();
     expect(find.byType(CustomPaint), findsOneWidget);
     controller.close();
+  });
+
+  testWidgets('19 waveform axes remain readable in a short viewport', (
+    tester,
+  ) async {
+    final controller = StreamController<SampleBlock>.broadcast();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Center(
+          child: SizedBox(
+            width: 400,
+            height: 240,
+            child: WaveformCanvas(
+              stream: controller.stream,
+              numChannels: 19,
+              channelUnits: List.filled(19, 'µV'),
+            ),
+          ),
+        ),
+      ),
+    );
+    controller.add(
+      SampleBlock(
+        startTimestamp: 0,
+        sampleRateHz: 250,
+        numChannels: 19,
+        frameCount: 2,
+        data: Float32List.fromList([
+          ...List.filled(19, -7.0),
+          ...List.filled(19, 7.0),
+        ]),
+      ),
+    );
+    await tester.pump();
+    final scroll = tester
+        .state<ScrollableState>(find.byType(Scrollable))
+        .position;
+    expect(scroll.maxScrollExtent, greaterThan(0));
+    final chart = find.descendant(
+      of: find.byType(WaveformCanvas),
+      matching: find.byType(CustomPaint),
+    );
+    // 首通道自动取 ±10 量程。56 像素行高内，上下刻度与零线相隔 20 像素。
+    expect(
+      chart,
+      paints
+        ..line(p1: const Offset(108, 30), p2: const Offset(400, 30))
+        ..line(p1: const Offset(108, 50), p2: const Offset(108, 10))
+        ..line(p1: const Offset(104, 50), p2: const Offset(108, 50))
+        ..line(p1: const Offset(104, 30), p2: const Offset(108, 30))
+        ..line(p1: const Offset(104, 10), p2: const Offset(108, 10)),
+    );
+    scroll.jumpTo(scroll.maxScrollExtent);
+    await tester.pump();
+    expect(scroll.extentAfter, 0);
+    await controller.close();
   });
 }
 

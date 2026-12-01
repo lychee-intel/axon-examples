@@ -43,10 +43,12 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   int _nextSimulatorId = 0xf00000;
   String? _discoveryError;
   String? _selectedSerial;
+  bool _acquisitionStep = false;
   AxonSession? _session;
   AxonSubscription? _subscription;
   FrontalTrendMonitor? _trendMonitor;
   List<String> _channelLabels = const [];
+  List<String> _channelUnits = const [];
   int _channel = 0;
   int _viewMode = 0; // 0=波形 1=频谱 2=信号 3=趋势
   /// Dart 侧维护的滤波器链（每次 start 时重建 native pipeline）。
@@ -80,14 +82,17 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
     final disconnected =
         _selectedSerial != null &&
         !devices.any((device) => device.serial == _selectedSerial);
-    if (disconnected && _running) {
-      _stop();
+    if (disconnected && _acquisitionStep) {
+      if (_running) _stop();
       _showMessage('采集设备已断开');
     }
     setState(() {
       _devices = devices;
       _discoveryError = null;
-      if (disconnected) _selectedSerial = null;
+      if (disconnected) {
+        _selectedSerial = null;
+        _acquisitionStep = false;
+      }
     });
   }
 
@@ -272,6 +277,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
         _subscription = subscription;
         _trendMonitor = trendMonitor;
         _channelLabels = labels;
+        _channelUnits = [for (final channel in channels) channel.unit.trim()];
         _channel = 0;
       });
     } catch (error) {
@@ -292,6 +298,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
       _subscription = null;
       _trendMonitor = null;
       _channelLabels = const [];
+      _channelUnits = const [];
       _channel = 0;
     });
     try {
@@ -360,48 +367,64 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Axon EEG Demo'),
+        title: Text(_acquisitionStep ? '2 / 2  数据采集' : '1 / 2  选择设备'),
+        leading: _acquisitionStep
+            ? IconButton(
+                tooltip: _running ? '请先停止采集' : '返回选择设备',
+                icon: const Icon(Icons.arrow_back),
+                onPressed: _running
+                    ? null
+                    : () => setState(() => _acquisitionStep = false),
+              )
+            : null,
         actions: [
-          IconButton(
-            onPressed: _openFilterSheet,
-            icon: const Icon(Icons.tune),
-            tooltip: 'Filters',
-          ),
+          if (_acquisitionStep)
+            IconButton(
+              onPressed: _openFilterSheet,
+              icon: const Icon(Icons.tune),
+              tooltip: '滤波器',
+            ),
         ],
       ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(8),
-            child: Wrap(
+      body: _acquisitionStep ? _buildAcquisition() : _buildDeviceSelection(),
+    );
+  }
+
+  Widget _buildDeviceSelection() {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 280,
+              child: DropdownButton<String>(
+                isExpanded: true,
+                value: _selectedSerial,
+                hint: Text(_devices.isEmpty ? '暂无已连接设备' : '选择采集设备'),
+                items: [
+                  for (final device in _devices)
+                    DropdownMenuItem(
+                      value: device.serial,
+                      child: Text(
+                        _deviceLabel(device),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: (serial) => setState(() => _selectedSerial = serial),
+              ),
+            ),
+
+            const SizedBox(height: 12),
+            Wrap(
               spacing: 8,
               runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
+              alignment: WrapAlignment.center,
               children: [
-                SizedBox(
-                  width: 280,
-                  child: DropdownButton<String>(
-                    isExpanded: true,
-                    value: _selectedSerial,
-                    hint: Text(_devices.isEmpty ? '暂无已连接设备' : '选择采集设备'),
-                    items: [
-                      for (final device in _devices)
-                        DropdownMenuItem(
-                          value: device.serial,
-                          child: Text(
-                            _deviceLabel(device),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                    ],
-                    onChanged: _running
-                        ? null
-                        : (serial) => setState(() => _selectedSerial = serial),
-                  ),
-                ),
                 OutlinedButton.icon(
                   onPressed: _discoveryError == null ? _addSimulator : null,
                   icon: const Icon(Icons.add),
@@ -417,106 +440,137 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
                     icon: const Icon(Icons.bluetooth),
                     label: Text(_bleCapture == null ? '连接蓝牙设备' : '断开蓝牙设备'),
                   ),
-                FilledButton.icon(
-                  onPressed: _running || _selectedSerial == null
-                      ? null
-                      : _start,
-                  icon: const Icon(Icons.play_arrow),
-                  label: const Text('开始'),
-                ),
-                FilledButton.tonalIcon(
-                  onPressed: _running ? _stop : null,
-                  icon: const Icon(Icons.stop),
-                  label: const Text('停止'),
-                ),
-                if (_running && _viewMode != 3)
-                  DropdownButton<int>(
-                    value: _channel,
-                    items: _channelLabels
-                        .asMap()
-                        .entries
-                        .map(
-                          (e) => DropdownMenuItem(
-                            value: e.key,
-                            child: Text(e.value),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: _selectChannel,
-                  ),
-                SegmentedButton<int>(
-                  segments: const [
-                    ButtonSegment(
-                      value: 0,
-                      label: Text('波形'),
-                      icon: Icon(Icons.show_chart),
-                    ),
-                    ButtonSegment(
-                      value: 1,
-                      label: Text('频谱'),
-                      icon: Icon(Icons.graphic_eq),
-                    ),
-                    ButtonSegment(
-                      value: 2,
-                      label: Text('信号'),
-                      icon: Icon(Icons.insights),
-                    ),
-                    ButtonSegment(
-                      value: 3,
-                      label: Text('趋势'),
-                      icon: Icon(Icons.timeline),
-                    ),
-                  ],
-                  selected: {_viewMode},
-                  onSelectionChanged: (sel) =>
-                      setState(() => _viewMode = sel.first),
-                ),
               ],
             ),
-          ),
-          if (_discoveryError case final error?)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Text(error, style: TextStyle(color: scheme.error)),
+            if (_discoveryError case final error?)
+              Text(
+                error,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            if (_bleMessage case final message?) Text(message),
+            const SizedBox(height: 20),
+            FilledButton(
+              onPressed: _selectedSerial == null || _scanningBle
+                  ? null
+                  : () => setState(() => _acquisitionStep = true),
+              child: const Text('进入数据采集'),
             ),
-          if (_bleMessage case final message?)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Text(message),
-            ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.all(8),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border.all(color: scheme.outlineVariant),
-                  borderRadius: BorderRadius.circular(8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAcquisition() {
+    final scheme = Theme.of(context).colorScheme;
+    final device = _devices.firstWhere(
+      (device) => device.serial == _selectedSerial,
+    );
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(8),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(_deviceLabel(device)),
+              FilledButton.icon(
+                onPressed: _running || _selectedSerial == null ? null : _start,
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('开始'),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: _running ? _stop : null,
+                icon: const Icon(Icons.stop),
+                label: const Text('停止'),
+              ),
+              if (_running && _viewMode != 3)
+                DropdownButton<int>(
+                  value: _channel,
+                  items: _channelLabels
+                      .asMap()
+                      .entries
+                      .map(
+                        (e) => DropdownMenuItem(
+                          value: e.key,
+                          child: Text(e.value),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: _selectChannel,
                 ),
-                child: ClipRRect(
-                  key: ValueKey(_subscription),
-                  borderRadius: BorderRadius.circular(8),
-                  child: switch (_viewMode) {
-                    1 => SpectrumCanvas(
+              SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(
+                    value: 0,
+                    label: Text('波形'),
+                    icon: Icon(Icons.show_chart),
+                  ),
+                  ButtonSegment(
+                    value: 1,
+                    label: Text('频谱'),
+                    icon: Icon(Icons.graphic_eq),
+                  ),
+                  ButtonSegment(
+                    value: 2,
+                    label: Text('信号'),
+                    icon: Icon(Icons.insights),
+                  ),
+                  ButtonSegment(
+                    value: 3,
+                    label: Text('趋势'),
+                    icon: Icon(Icons.timeline),
+                  ),
+                ],
+                selected: {_viewMode},
+                onSelectionChanged: (sel) =>
+                    setState(() => _viewMode = sel.first),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border.all(color: scheme.outlineVariant),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: ClipRRect(
+                key: ValueKey(_subscription),
+                borderRadius: BorderRadius.circular(8),
+                child: IndexedStack(
+                  index: _viewMode,
+                  sizing: StackFit.expand,
+                  children: [
+                    if (_viewMode == 0)
+                      WaveformCanvas(
+                        stream: _subscription?.signal ?? const Stream.empty(),
+                        numChannels: _channelLabels.length,
+                        channelLabels: _channelLabels,
+                        channelUnits: _channelUnits,
+                      )
+                    else
+                      const SizedBox.shrink(),
+                    SpectrumCanvas(
                       stream: _subscription?.spectrum ?? const Stream.empty(),
                       channel: _channel,
                     ),
-                    2 => SignalCanvas(
+                    SignalCanvas(
                       stream: _subscription?.bandPower ?? const Stream.empty(),
                       cognitiveStream: _subscription?.cognitive,
                     ),
-                    3 => FrontalTrendPanel(monitor: _trendMonitor),
-                    _ => WaveformCanvas(
-                      stream: _subscription?.signal ?? const Stream.empty(),
-                      numChannels: _channelLabels.length,
-                      channelLabels: _channelLabels,
-                    ),
-                  },
+                    if (_viewMode == 3) FrontalTrendPanel(monitor: _trendMonitor),
+                  ],
                 ),
               ),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
