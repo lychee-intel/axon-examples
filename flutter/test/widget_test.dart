@@ -153,8 +153,8 @@ void main() {
               rendered.add(event.timestampUs)) {
             _expectRenderedTrends(event);
             if (channelCount == 19) {
-              expect(find.text('专注相关信号和开始时相近'), findsOneWidget);
-              expect(find.text('疲劳相关信号和开始时相近'), findsOneWidget);
+              expect(event.focus?.state, FrontalEegTrendState.nearBaseline);
+              expect(event.fatigue?.state, FrontalEegTrendState.nearBaseline);
               final timestamp = DateTime.fromMicrosecondsSinceEpoch(
                 event.timestampUs,
                 isUtc: true,

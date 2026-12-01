@@ -235,9 +235,13 @@ class FrontalTrendPanel extends StatelessWidget {
         final ready = event?.status == FrontalEegTrendStatus.ready;
         final focus = ready ? event?.focus : null;
         final fatigue = ready ? event?.fatigue : null;
-        final bothHigher =
-            focus?.state == FrontalEegTrendState.higher &&
-            fatigue?.state == FrontalEegTrendState.higher;
+        final assessment = event?.assessment;
+        final (focusIcon, focusLabel) = switch (assessment?.focusLevel) {
+          FrontalEegTrendState.lower => (Icons.center_focus_weak, '专注偏低'),
+          FrontalEegTrendState.nearBaseline => (Icons.horizontal_rule, '接近基线'),
+          FrontalEegTrendState.higher => (Icons.center_focus_strong, '较为专注'),
+          null => (Icons.more_horiz, '正在积累专注趋势数据'),
+        };
         final status = switch (event?.status) {
           FrontalEegTrendStatus.calibrating =>
             '正在校准个人基线（${event!.baselineWindows}/${event.baselineTarget}），暂时无法判断。',
@@ -256,8 +260,8 @@ class FrontalTrendPanel extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           children: [
             Text('专注与疲劳趋势', style: Theme.of(context).textTheme.titleLarge),
-            const Text('两项趋势反映 EEG 信号相对基线的变化，可结合孩子当时的表现一起观察。'),
             if (monitor.simulated) const Text('模拟 EEG · 仅用于演示'),
+            const SizedBox(height: 12),
             if (!monitor.supported)
               const Text('趋势监测需要均匀采样的 EEG 数据。')
             else if (!monitor.running) ...[
@@ -301,33 +305,101 @@ class FrontalTrendPanel extends StatelessWidget {
                 ),
               ),
             ] else ...[
-              Text(
-                monitor.selected
-                    .map((index) => monitor.channels[index].label)
-                    .join('、'),
-              ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton(
-                  onPressed: monitor.stop,
-                  child: const Text('停止趋势监测'),
-                ),
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                children: [
+                  Text(
+                    monitor.selected
+                        .map((i) => monitor.channels[i].label)
+                        .join('、'),
+                  ),
+                  TextButton.icon(
+                    onPressed: monitor.stop,
+                    icon: const Icon(Icons.stop_circle_outlined),
+                    label: const Text('停止趋势监测'),
+                  ),
+                ],
               ),
               const SizedBox(height: 8),
-              Semantics(liveRegion: true, child: Text(status)),
+              Semantics(
+                liveRegion: true,
+                child: Row(
+                  children: [
+                    Icon(
+                      switch (event?.status) {
+                        FrontalEegTrendStatus.calibrating => Icons.tune,
+                        FrontalEegTrendStatus.lowQuality =>
+                          Icons.signal_cellular_connected_no_internet_0_bar,
+                        FrontalEegTrendStatus.missingData => Icons.link_off,
+                        FrontalEegTrendStatus.ready => Icons.show_chart,
+                        null => Icons.schedule,
+                      },
+                      size: 18,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(status)),
+                  ],
+                ),
+              ),
+              if (event?.status == FrontalEegTrendStatus.calibrating)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: LinearProgressIndicator(
+                    value: event!.baselineWindows / event.baselineTarget,
+                    semanticsLabel: '个人基线校准进度',
+                  ),
+                ),
               if (event?.status == FrontalEegTrendStatus.lowQuality) ...[
                 Text(
                   '$qualityRequirement。本次有 ${event!.validChannels}/$selectedCount 路信号合格。',
                 ),
-                Text(
-                  monitor.simulated
-                      ? '正在等待合格的模拟信号。'
-                      : '电极接触松动、眨眼或动作都可能干扰信号。可检查电极接触，并请孩子放松静坐。',
-                ),
+                Text(monitor.simulated ? '正在等待合格的模拟信号。' : '可检查电极接触，并等待信号稳定。'),
               ],
-              if (ready)
-                Text(
-                  bothHigher ? '两项指标都升高，请分别看待，并结合孩子当时的表现观察。' : '请结合孩子当时的表现观察。',
+              if (ready && assessment == null) const Text('当前运行库仅提供原始趋势分。'),
+              if (assessment != null &&
+                  (ready || event?.status == FrontalEegTrendStatus.lowQuality))
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        if (ready)
+                          _statusChip(
+                            focusIcon,
+                            focusLabel,
+                            scheme.primaryContainer,
+                            scheme.onPrimaryContainer,
+                          ),
+                        if (ready && assessment.recovering == true)
+                          _statusChip(
+                            Icons.trending_up,
+                            '正在回升',
+                            scheme.secondaryContainer,
+                            scheme.onSecondaryContainer,
+                          ),
+                        if (ready && assessment.fatigueTendency == true)
+                          _statusChip(
+                            Icons.battery_2_bar_outlined,
+                            '疲劳倾向',
+                            scheme.tertiaryContainer,
+                            scheme.onTertiaryContainer,
+                          ),
+                        if (assessment.frequentlyDisturbed)
+                          _statusChip(
+                            Icons.warning_amber_rounded,
+                            '近期信号频繁受扰',
+                            scheme.errorContainer,
+                            scheme.onErrorContainer,
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
               const SizedBox(height: 16),
               _trend(context, '专注', focus, scheme.primary, true),
@@ -357,13 +429,6 @@ class FrontalTrendPanel extends StatelessWidget {
       FrontalEegTrendState.higher => '高于基线',
       null => null,
     };
-    final explanation = switch (value?.state) {
-      FrontalEegTrendState.higher => focus ? '可能较专注' : '可能出现疲劳',
-      FrontalEegTrendState.nearBaseline => '$title相关信号和开始时相近',
-      FrontalEegTrendState.lower =>
-        focus ? '专注相关信号比开始时弱，可看看孩子是否仍在做眼前的任务。' : '当前没有明显的疲劳上升信号',
-      null => null,
-    };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -373,7 +438,6 @@ class FrontalTrendPanel extends StatelessWidget {
               : '$title  ${value.score.round()} · $relative',
           style: Theme.of(context).textTheme.titleMedium,
         ),
-        if (explanation != null) Text(explanation),
         const SizedBox(height: 4),
         SizedBox(
           height: 88,
@@ -391,6 +455,22 @@ class FrontalTrendPanel extends StatelessWidget {
       ],
     );
   }
+}
+
+Chip _statusChip(
+  IconData icon,
+  String label,
+  Color background,
+  Color foreground,
+) {
+  return Chip(
+    avatar: Icon(icon, size: 18, color: foreground),
+    label: Text(label),
+    labelStyle: TextStyle(color: foreground),
+    backgroundColor: background,
+    side: BorderSide.none,
+    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  );
 }
 
 class _TrendPainter extends CustomPainter {
