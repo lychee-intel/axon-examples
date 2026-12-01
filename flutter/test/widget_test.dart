@@ -5,84 +5,192 @@ import 'dart:typed_data';
 import 'package:axon_dart/axon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_demo/app.dart';
+import 'package:flutter_demo/frontal_trends.dart';
 import 'package:flutter_demo/waveform.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  testWidgets(
-    'select and collect from a BCS100 simulator',
-    (tester) async {
-      await tester.pumpWidget(const AxonDemoApp());
-      await tester.pump();
-      if (Platform.isWindows || Platform.isLinux) {
-        expect(find.text('连接蓝牙设备'), findsOneWidget);
-      }
-      final start = find.ancestor(
-        of: find.text('开始'),
-        matching: find.byWidgetPredicate((widget) => widget is FilledButton),
-      );
-      expect(tester.widget<FilledButton>(start).onPressed, isNull);
+  for (final (simulator, channelCount, selectedChannels, readyWindows) in [
+    ('BCS100', 1, ['CH1'], 2),
+    ('自定义 EEG', 19, ['EEG 1', 'EEG 2', 'EEG 13'], 3),
+  ]) {
+    testWidgets(
+      'collect and render calibrated trends from a $simulator simulator',
+      (tester) async {
+        await tester.pumpWidget(const AxonDemoApp());
+        await tester.pump();
+        if (Platform.isWindows || Platform.isLinux) {
+          expect(find.text('连接蓝牙设备'), findsOneWidget);
+        }
+        final start = find.ancestor(
+          of: find.text('开始'),
+          matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+        );
+        expect(tester.widget<FilledButton>(start).onPressed, isNull);
 
-      Future<void> addSimulator(String option) async {
-        await tester.tap(find.text('添加模拟器'));
+        Future<void> addSimulator(String option) async {
+          await tester.tap(find.text('添加模拟器'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(option));
+          await tester.pumpAndSettle();
+        }
+
+        await addSimulator('自定义 EEG（19 通道）');
+        await addSimulator('BCS100（1 通道）');
+
+        final devices = find.byType(DropdownButton<String>);
+        int deviceCount() =>
+            tester.widget<DropdownButton<String>>(devices).items!.length;
+        await _pumpUntil(tester, () => deviceCount() == 2);
+        expect(deviceCount(), 2);
+        expect(tester.widget<FilledButton>(start).onPressed, isNull);
+        await tester.tap(devices);
         await tester.pumpAndSettle();
-        await tester.tap(find.text(option));
+        expect(find.textContaining('模拟 · 自定义 EEG'), findsOneWidget);
+        await tester.tap(find.textContaining('模拟 · $simulator').last);
         await tester.pumpAndSettle();
-      }
+        expect(tester.widget<FilledButton>(start).onPressed, isNotNull);
+        await tester.runAsync(() => tester.tap(start));
+        await tester.pump();
+        expect(
+          find.byType(SnackBar),
+          findsNothing,
+          reason: tester
+              .widgetList<Text>(
+                find.descendant(
+                  of: find.byType(SnackBar),
+                  matching: find.byType(Text),
+                ),
+              )
+              .map((text) => text.data)
+              .join('\n'),
+        );
 
-      await addSimulator('自定义 EEG（19 通道）');
-      await addSimulator('BCS100（1 通道）');
+        final waveform = tester.widget<WaveformCanvas>(
+          find.byType(WaveformCanvas),
+        );
+        expect(waveform.numChannels, channelCount);
+        expect(waveform.channelLabels, containsAll(selectedChannels));
+        final block = await tester.runAsync(
+          () => waveform.stream.first.timeout(const Duration(seconds: 5)),
+        );
+        expect(block?.numChannels, channelCount);
+        expect(block?.sampleRateHz, greaterThan(0));
+        if (channelCount == 1) expect(block?.sampleRateHz, 250);
+        expect(block?.frameCount, greaterThan(0));
 
-      final devices = find.byType(DropdownButton<String>);
-      int deviceCount() =>
-          tester.widget<DropdownButton<String>>(devices).items!.length;
-      await _pumpUntil(tester, () => deviceCount() == 2);
-      expect(deviceCount(), 2);
-      expect(tester.widget<FilledButton>(start).onPressed, isNull);
-      await tester.tap(devices);
-      await tester.pumpAndSettle();
-      expect(find.textContaining('模拟 · 自定义 EEG'), findsOneWidget);
-      await tester.tap(find.textContaining('模拟 · BCS100').last);
-      await tester.pumpAndSettle();
-      expect(tester.widget<FilledButton>(start).onPressed, isNotNull);
-      await tester.runAsync(() async {
-        tester.widget<FilledButton>(start).onPressed!();
-      });
-      await tester.pump();
-      expect(
-        find.byType(SnackBar),
-        findsNothing,
-        reason: tester
-            .widgetList<Text>(
-              find.descendant(
-                of: find.byType(SnackBar),
-                matching: find.byType(Text),
-              ),
-            )
-            .map((text) => text.data)
-            .join('\n'),
-      );
+        await tester.tap(find.text('趋势'));
+        await tester.pump();
+        expect(find.text('模拟 EEG · 仅用于演示'), findsOneWidget);
+        for (final channel in selectedChannels) {
+          final chip = find.widgetWithText(FilterChip, '$channel · 位置待确认');
+          await tester.ensureVisible(chip);
+          await tester.tap(chip);
+          await tester.pump();
+          expect(tester.widget<FilterChip>(chip).selected, isTrue);
+        }
+        final startTrends = find.widgetWithText(FilledButton, '确认前额通道并开始');
+        await tester.ensureVisible(startTrends);
+        // Attach the native receiver in the real event loop while the simulator runs.
+        await tester.runAsync(() => tester.tap(startTrends));
+        await tester.pump();
+        final monitor = tester
+            .widget<FrontalTrendPanel>(find.byType(FrontalTrendPanel))
+            .monitor!;
+        expect(monitor.error, isNull);
+        expect(monitor.running, isTrue);
+        expect(find.text('停止趋势监测'), findsOneWidget);
+        // The eight calibration windows and plotted windows each need four seconds of live EEG.
+        final trendClock = Stopwatch()..start();
+        final rendered = <int>{};
+        var sawCalibration = false;
+        await _pumpUntil(tester, () {
+          if (monitor.error != null) return true;
+          final event = monitor.latest;
+          if (event?.status == FrontalEegTrendStatus.calibrating &&
+              event!.baselineWindows == 8) {
+            expect(find.textContaining('8/8'), findsOneWidget);
+            sawCalibration = true;
+          }
+          if (event?.status == FrontalEegTrendStatus.ready &&
+              event!.validChannels == selectedChannels.length &&
+              rendered.add(event.timestampUs)) {
+            _expectRenderedTrends(event);
+            if (channelCount == 19) {
+                expect(find.text('专注相关信号和开始时相近'), findsOneWidget);
+                expect(find.text('疲劳相关信号和开始时相近'), findsOneWidget);
+              final timestamp = DateTime.fromMicrosecondsSinceEpoch(
+                event.timestampUs,
+                isUtc: true,
+              );
+              debugPrint(
+                '$simulator ${timestamp.toIso8601String()} '
+                'valid=${event.validChannels}/${selectedChannels.length} '
+                'focus=${event.focus!.score} (${event.focus!.state.name}) '
+                'fatigue=${event.fatigue!.score} (${event.fatigue!.state.name})',
+              );
+            }
+          }
+          return monitor.history.reversed
+                  .take(readyWindows)
+                  .where(
+                    (event) =>
+                        event.status == FrontalEegTrendStatus.ready &&
+                        event.validChannels == selectedChannels.length &&
+                        rendered.contains(event.timestampUs),
+                  )
+                  .length ==
+              readyWindows;
+        }, timeout: const Duration(seconds: 65));
+        expect(monitor.error, isNull);
+        final trends = monitor.latest;
+        expect(
+          trends?.status,
+          FrontalEegTrendStatus.ready,
+          reason:
+              'Calibration progress: ${trends?.baselineWindows}/'
+              '${trends?.baselineTarget}. Valid channels: ${trends?.validChannels}. Wall clock: ${trendClock.elapsed}. '
+              'Events: ${monitor.history.map((event) => '${event.status.name}(${event.baselineWindows})@${event.timestampUs}').join(', ')}',
+        );
+        expect(sawCalibration, isTrue);
+        final lastWindows = monitor.history.reversed
+            .take(readyWindows)
+            .toList();
+        expect(lastWindows, hasLength(readyWindows));
+        for (final event in lastWindows) {
+          expect(event.status, FrontalEegTrendStatus.ready);
+          expect(event.validChannels, selectedChannels.length);
+          expect(event.baselineWindows, event.baselineTarget);
+          expect(rendered, contains(event.timestampUs));
+        }
+        for (final key in ['focusTrendChart', 'fatigueTrendChart']) {
+          final chart = find.byKey(ValueKey(key));
+          expect(chart, findsOneWidget);
+          expect(
+            chart,
+            paints
+              ..line()
+              ..line(strokeWidth: 2),
+          );
+        }
+        expect(find.text('停止趋势监测'), findsOneWidget);
+        await tester.tap(find.text('波形'));
+        await tester.pump();
+        await tester.tap(find.text('趋势'));
+        await tester.pump();
+        expect(find.text('停止趋势监测'), findsOneWidget);
 
-      final waveform = tester.widget<WaveformCanvas>(
-        find.byType(WaveformCanvas),
-      );
-      expect(waveform.numChannels, 1);
-      expect(waveform.channelLabels, ['CH1']);
-      final block = await tester.runAsync(
-        () => waveform.stream.first.timeout(const Duration(seconds: 5)),
-      );
-      expect(block?.numChannels, 1);
-      expect(block?.sampleRateHz, 250);
-      expect(block?.frameCount, greaterThan(0));
-
-      await tester.tap(find.text('停止'));
-      await tester.pump();
-      expect(deviceCount(), 2);
-      expect(tester.widget<FilledButton>(start).onPressed, isNotNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-    },
-    skip: !Platform.environment.containsKey('AXON_LIB_PATH'),
-  );
+        await tester.tap(find.text('停止'));
+        await tester.pump();
+        expect(deviceCount(), 2);
+        expect(tester.widget<FilledButton>(start).onPressed, isNotNull);
+        expect(find.text('停止趋势监测'), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 50));
+      },
+      skip: !Platform.environment.containsKey('AXON_LIB_PATH'),
+    );
+  }
 
   testWidgets('waveform paints when data arrives', (tester) async {
     final controller = StreamController<SampleBlock>.broadcast();
@@ -109,8 +217,28 @@ void main() {
   });
 }
 
-Future<void> _pumpUntil(WidgetTester tester, bool Function() ready) async {
-  for (var attempt = 0; attempt < 50 && !ready(); attempt++) {
+void _expectRenderedTrends(FrontalEegTrendEvent event) {
+  for (final (label, trend) in [('专注', event.focus), ('疲劳', event.fatigue)]) {
+    expect(trend?.score, inInclusiveRange(0, 100));
+    final stateText = switch (trend!.state) {
+      FrontalEegTrendState.lower => '低于基线',
+      FrontalEegTrendState.nearBaseline => '接近基线',
+      FrontalEegTrendState.higher => '高于基线',
+    };
+    expect(
+      find.text('$label  ${trend.score.round()} · $stateText'),
+      findsOneWidget,
+    );
+  }
+}
+
+Future<void> _pumpUntil(
+  WidgetTester tester,
+  bool Function() ready, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
+  final clock = Stopwatch()..start();
+  while (!ready() && clock.elapsed < timeout) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 100)),
     );

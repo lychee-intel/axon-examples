@@ -1,0 +1,451 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:axon_dart/axon.dart';
+import 'package:flutter/material.dart';
+
+final _frontalSite = RegExp(r'^(FP[12Z]|AF[1-8Z])$');
+final _otherSite = RegExp(r'^(FC|FT|C|T|TP|CP|P|PO|O|I)[0-9Z]$');
+
+bool isFrontalElectrode(String label) =>
+    _frontalSite.hasMatch(label.trim().toUpperCase());
+
+bool isOtherElectrode(String label) =>
+    _otherSite.hasMatch(label.trim().toUpperCase());
+
+double? microvoltScale(String unit) => switch (unit.trim()) {
+  'uV' || 'µV' || 'μV' => 1,
+  'mV' => 1000,
+  'V' => 1000000,
+  'nV' => 0.001,
+  _ => null,
+};
+
+Float32List selectedSamplesUv(SampleBlock block, List<(int, double)> channels) {
+  if (channels.length == block.numChannels &&
+      channels.indexed.every((entry) => entry.$2 == (entry.$1, 1.0))) {
+    return block.data;
+  }
+  final values = Float32List(block.frameCount * channels.length);
+  var i = 0;
+  for (var frame = 0; frame < block.frameCount; frame++) {
+    for (final (index, scale) in channels) {
+      values[i++] = block.data[frame * block.numChannels + index] * scale;
+    }
+  }
+  return values;
+}
+
+class FrontalTrendChannel {
+  FrontalTrendChannel(this.label, DeviceStreamChannelInfo? descriptor)
+    : scale = microvoltScale(descriptor?.unit ?? ''),
+      frontal = [label, descriptor?.name ?? ''].any(isFrontalElectrode),
+      excluded = [label, descriptor?.name ?? ''].any(isOtherElectrode);
+
+  final String label;
+  final double? scale;
+  final bool frontal;
+  final bool excluded;
+
+  bool get selectable => scale != null && !excluded;
+}
+
+class FrontalTrendMonitor extends ChangeNotifier {
+  FrontalTrendMonitor({
+    required this.session,
+    required this.stream,
+    required this.channels,
+    required this.simulated,
+  }) {
+    final confirmed = [
+      for (final (index, channel) in channels.indexed)
+        if (channel.selectable && channel.frontal) index,
+    ];
+    if (confirmed.length == 1 || confirmed.length == 3) {
+      selected.addAll(confirmed);
+    }
+  }
+
+  static const staleAfter = Duration(seconds: 5);
+  static const historySpan = Duration(minutes: 2);
+  static const _maxHistory = 600;
+  final AxonSession session;
+  final DeviceStreamInfo stream;
+  final List<FrontalTrendChannel> channels;
+  final bool simulated;
+  final selected = <int>{};
+  final history = <FrontalEegTrendEvent>[];
+
+  FrontalEegTrends? _analyzer;
+  AxonSubscription? _raw;
+  StreamSubscription<SampleBlock>? _listener;
+  Timer? _staleTimer;
+  bool stale = false;
+  String? error;
+
+  bool get running => _analyzer != null;
+  bool get supported => stream.samplingMode == SamplingMode.uniform;
+  FrontalEegTrendEvent? get latest =>
+      stale || history.isEmpty ? null : history.last;
+
+  void select(int index, bool checked) {
+    if (running || !channels[index].selectable) return;
+    if (checked && selected.length < 3) selected.add(index);
+    if (!checked) selected.remove(index);
+    history.clear();
+    error = null;
+    stale = false;
+    notifyListeners();
+  }
+
+  void start() {
+    if (running ||
+        !supported ||
+        (selected.length != 1 && selected.length != 3)) {
+      return;
+    }
+    history.clear();
+    stale = false;
+    error = null;
+    final indexes = selected.toList()..sort();
+    final inputs = [
+      for (final index in indexes) (index, channels[index].scale!),
+    ];
+    try {
+      final analyzer = _analyzer = FrontalEegTrends(
+        sampleRateHz: stream.sampleRateHz,
+        channelCount: inputs.length,
+      );
+      final raw = _raw = session.subscribeRaw(
+        stream.id,
+        deliveryKinds: [DeliveryKind.samples],
+      );
+      _listener = raw.signal.listen(
+        (block) {
+          try {
+            if (block.numChannels != channels.length ||
+                block.sampleRateHz != stream.sampleRateHz ||
+                block.samplingMode != SamplingMode.uniform) {
+              _fail('EEG 数据格式已变化，请重新开始采集。');
+              return;
+            }
+            final events = analyzer.pushBlock(
+              timestampUs: block.startTimestamp,
+              samplesUv: selectedSamplesUv(block, inputs),
+            );
+            if (events.isEmpty) {
+              _armExpiry();
+              return;
+            }
+            for (final event in events) {
+              if (history.isNotEmpty &&
+                  event.timestampUs < history.last.timestampUs) {
+                history.clear();
+              }
+              history.add(event);
+            }
+            final cutoff =
+                history.last.timestampUs - historySpan.inMicroseconds;
+            history.removeWhere((event) => event.timestampUs < cutoff);
+            if (history.length > _maxHistory) {
+              history.removeRange(0, history.length - _maxHistory);
+            }
+            stale = false;
+            _armExpiry();
+            notifyListeners();
+          } catch (e) {
+            _fail('处理趋势失败：$e');
+          }
+        },
+        onError: (Object e) => _fail('读取 EEG 失败：$e'),
+        onDone: () => _fail('EEG 数据流已结束。'),
+      );
+      _armExpiry();
+    } catch (e) {
+      _fail('启动趋势监测失败：$e');
+      return;
+    }
+    notifyListeners();
+  }
+
+  void _armExpiry() {
+    _staleTimer?.cancel();
+    _staleTimer = Timer(staleAfter, () {
+      stale = true;
+      try {
+        _analyzer?.discontinuity();
+        notifyListeners();
+      } catch (e) {
+        _fail('恢复趋势监测失败：$e');
+      }
+    });
+  }
+
+  void _fail(String message) {
+    _release();
+    error = message;
+    notifyListeners();
+  }
+
+  void stop() {
+    _release();
+    notifyListeners();
+  }
+
+  void _release() {
+    _staleTimer?.cancel();
+    unawaited(_listener?.cancel());
+    _listener = null;
+    final raw = _raw;
+    _raw = null;
+    final analyzer = _analyzer;
+    _analyzer = null;
+    try {
+      raw?.dispose();
+    } finally {
+      analyzer?.dispose();
+      history.clear();
+      stale = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _release();
+    super.dispose();
+  }
+}
+
+class FrontalTrendPanel extends StatelessWidget {
+  const FrontalTrendPanel({super.key, required this.monitor});
+
+  final FrontalTrendMonitor? monitor;
+
+  @override
+  Widget build(BuildContext context) {
+    final monitor = this.monitor;
+    if (monitor == null) {
+      return const Center(child: Text('选择设备并开始采集后，可监测专注与疲劳趋势。'));
+    }
+    return ListenableBuilder(
+      listenable: monitor,
+      builder: (context, _) {
+        final event = monitor.latest;
+        final scheme = Theme.of(context).colorScheme;
+        final ready = event?.status == FrontalEegTrendStatus.ready;
+        final focus = ready ? event?.focus : null;
+        final fatigue = ready ? event?.fatigue : null;
+        final bothHigher =
+            focus?.state == FrontalEegTrendState.higher &&
+            fatigue?.state == FrontalEegTrendState.higher;
+        final status = switch (event?.status) {
+          FrontalEegTrendStatus.calibrating =>
+            '正在校准个人基线（${event!.baselineWindows}/${event.baselineTarget}），暂时无法判断。',
+          FrontalEegTrendStatus.lowQuality => '信号质量不足，暂时无法判断。',
+          FrontalEegTrendStatus.missingData => 'EEG 数据不连续，暂时无法判断。',
+          FrontalEegTrendStatus.ready => '与本次采集的个人基线比较',
+          _ when monitor.stale => '数据已过期，暂时无法判断。',
+          _ => '正在等待 EEG 数据…暂时无法判断。',
+        };
+        final selectedCount = monitor.selected.length;
+        final qualityRequirement =
+            event != null && event.baselineWindows < event.baselineTarget
+            ? '校准需要 $selectedCount 路信号都合格'
+            : '评分至少需要 ${selectedCount ~/ 2 + 1} 路信号合格';
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Text('专注与疲劳趋势', style: Theme.of(context).textTheme.titleLarge),
+            const Text('两项指标均为实验性 EEG 频段趋势，尚未验证能否评估儿童行为。'),
+            if (monitor.simulated) const Text('模拟 EEG · 仅用于演示'),
+            if (!monitor.supported)
+              const Text('趋势监测需要均匀采样的 EEG 数据。')
+            else if (!monitor.running) ...[
+              const Text(
+                '请选择 1 或 3 路实际佩戴在前额的 EEG 通道。开始后请睁眼、放松静坐，采集至少 32 秒（8 个合格窗口）以建立个人基线。',
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final (index, channel) in monitor.channels.indexed)
+                    FilterChip(
+                      label: Text(
+                        '${channel.label} · ${channel.frontal
+                            ? '前额'
+                            : channel.excluded
+                            ? '非前额'
+                            : '位置待确认'}${channel.scale == null ? ' · 单位未知' : ''}',
+                      ),
+                      selected: monitor.selected.contains(index),
+                      onSelected:
+                          channel.selectable &&
+                              (monitor.selected.length < 3 ||
+                                  monitor.selected.contains(index))
+                          ? (checked) => monitor.select(index, checked)
+                          : null,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton(
+                  onPressed:
+                      monitor.selected.length == 1 ||
+                          monitor.selected.length == 3
+                      ? monitor.start
+                      : null,
+                  child: const Text('确认前额通道并开始'),
+                ),
+              ),
+            ] else ...[
+              Text(
+                monitor.selected
+                    .map((index) => monitor.channels[index].label)
+                    .join('、'),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: monitor.stop,
+                  child: const Text('停止趋势监测'),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Semantics(liveRegion: true, child: Text(status)),
+              if (event?.status == FrontalEegTrendStatus.lowQuality) ...[
+                Text(
+                  '$qualityRequirement。本次有 ${event!.validChannels}/$selectedCount 路信号合格。',
+                ),
+                Text(
+                  monitor.simulated
+                      ? '正在等待合格的模拟信号。'
+                      : '电极接触松动、眨眼或动作都可能干扰信号。可检查电极接触，并请孩子放松静坐。',
+                ),
+              ],
+              if (ready)
+                Text(
+                  bothHigher ? '两项指标都升高，请分别看待，并结合孩子当时的表现观察。' : '请结合孩子当时的表现观察。',
+                ),
+              const SizedBox(height: 16),
+              _trend(context, '专注', focus, scheme.primary, true),
+              const SizedBox(height: 16),
+              _trend(context, '疲劳', fatigue, scheme.tertiary, false),
+              const SizedBox(height: 8),
+              const Text('最近 2 分钟 · 0–100 相对趋势 · 50 为基线'),
+            ],
+            if (monitor.error case final error?)
+              Text(error, style: TextStyle(color: scheme.error)),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _trend(
+    BuildContext context,
+    String title,
+    FrontalEegRelativeTrend? value,
+    Color color,
+    bool focus,
+  ) {
+    final relative = switch (value?.state) {
+      FrontalEegTrendState.lower => '低于基线',
+      FrontalEegTrendState.nearBaseline => '接近基线',
+      FrontalEegTrendState.higher => '高于基线',
+      null => null,
+    };
+    final explanation = switch (value?.state) {
+      FrontalEegTrendState.higher => focus ? '可能较专注' : '可能出现疲劳',
+      FrontalEegTrendState.nearBaseline => '$title相关信号和开始时相近',
+      FrontalEegTrendState.lower =>
+        focus ? '专注相关信号比开始时弱，可看看孩子是否仍在做眼前的任务。' : '当前没有明显的疲劳上升信号',
+      null => null,
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          value == null
+              ? '$title  —'
+              : '$title  ${value.score.round()} · $relative',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        if (explanation != null) Text(explanation),
+        const SizedBox(height: 4),
+        SizedBox(
+          height: 88,
+          width: double.infinity,
+          child: CustomPaint(
+            key: ValueKey(focus ? 'focusTrendChart' : 'fatigueTrendChart'),
+            painter: _TrendPainter(
+              history: List.of(monitor!.history),
+              focus: focus,
+              color: color,
+              baseline: Theme.of(context).colorScheme.outlineVariant,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TrendPainter extends CustomPainter {
+  _TrendPainter({
+    required this.history,
+    required this.focus,
+    required this.color,
+    required this.baseline,
+  });
+
+  final List<FrontalEegTrendEvent> history;
+  final bool focus;
+  final Color color;
+  final Color baseline;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final mid = size.height / 2;
+    canvas.drawLine(
+      Offset(0, mid),
+      Offset(size.width, mid),
+      Paint()..color = baseline,
+    );
+    if (history.isEmpty) return;
+    final end = history.last.timestampUs;
+    final span = FrontalTrendMonitor.historySpan.inMicroseconds;
+    final stroke = Paint()
+      ..color = color
+      ..strokeWidth = 2
+      ..style = PaintingStyle.stroke;
+    Offset? previous;
+    int? previousTime;
+    for (final event in history) {
+      final value = focus ? event.focus : event.fatigue;
+      if (event.status != FrontalEegTrendStatus.ready || value == null) {
+        previous = null;
+        previousTime = null;
+        continue;
+      }
+      final point = Offset(
+        (1 - (end - event.timestampUs) / span) * (size.width - 2),
+        (1 - value.score.clamp(0, 100) / 100) * size.height,
+      );
+      if (previous != null &&
+          event.timestampUs - previousTime! <=
+              FrontalTrendMonitor.staleAfter.inMicroseconds) {
+        canvas.drawLine(previous, point, stroke);
+      } else {
+        canvas.drawCircle(point, 1, stroke);
+      }
+      previous = point;
+      previousTime = event.timestampUs;
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TrendPainter oldDelegate) => true;
+}

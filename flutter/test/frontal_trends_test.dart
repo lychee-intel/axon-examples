@@ -1,0 +1,260 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:axon_dart/axon.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_demo/frontal_trends.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test(
+    'recognizes forehead labels without treating generic labels as sites',
+    () {
+      expect(isFrontalElectrode('Fp1'), isTrue);
+      expect(isFrontalElectrode(' AF8 '), isTrue);
+      expect(isFrontalElectrode('CH1'), isFalse);
+      expect(isFrontalElectrode('F3'), isFalse);
+      expect(isFrontalElectrode('O1'), isFalse);
+      expect(isOtherElectrode('O1'), isTrue);
+      expect(isOtherElectrode('CH1'), isFalse);
+    },
+  );
+
+  test('extracts three interleaved raw channels in microvolts', () {
+    final block = SampleBlock(
+      startTimestamp: 0,
+      sampleRateHz: 250,
+      numChannels: 4,
+      frameCount: 2,
+      data: Float32List.fromList([1, 100, 2, 3, 4, 200, 5, 6]),
+    );
+    expect(selectedSamplesUv(block, [(0, 1.0), (2, 1.0), (3, 1000.0)]), [
+      1,
+      2,
+      3000,
+      4,
+      5,
+      6000,
+    ]);
+    expect(microvoltScale(' μV '), 1.0);
+    expect(microvoltScale('mV'), 1000.0);
+    expect(microvoltScale('counts'), isNull);
+  });
+
+  testWidgets('requires explicit selection for an unlabeled EEG site', (
+    tester,
+  ) async {
+    final monitor = FrontalTrendMonitor(
+      session: _UnusedSession(),
+      stream: const DeviceStreamInfo(
+        id: 'eeg',
+        displayName: 'EEG',
+        kind: StreamKind.eeg,
+        availability: StreamAvailability.active,
+        sampleRateHz: 250,
+        numChannels: 4,
+      ),
+      channels: [
+        for (final label in ['CH1', 'CH2', 'CH3', 'O1'])
+          FrontalTrendChannel(
+            label,
+            DeviceStreamChannelInfo(
+              name: '',
+              label: label,
+              unit: 'uV',
+              gain: 1,
+            ),
+          ),
+      ],
+      simulated: false,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: FrontalTrendPanel(monitor: monitor)),
+      ),
+    );
+    final start = find.widgetWithText(FilledButton, '确认前额通道并开始');
+    bool startEnabled() => tester.widget<FilledButton>(start).onPressed != null;
+    expect(startEnabled(), isFalse);
+    expect(
+      tester
+          .widget<FilterChip>(find.widgetWithText(FilterChip, 'O1 · 非前额'))
+          .onSelected,
+      isNull,
+    );
+    for (var index = 1; index <= 3; index++) {
+      await tester.tap(find.text('CH$index · 位置待确认'));
+      await tester.pump();
+      expect(startEnabled(), index != 2);
+    }
+    expect(monitor.selected, {0, 1, 2});
+    await tester.pumpWidget(const SizedBox.shrink());
+    monitor.dispose();
+  });
+
+  testWidgets(
+    'renders three-channel trends, masks poor windows and expires fresh scores',
+    (tester) async {
+      final session = _RawSession();
+      final monitor = FrontalTrendMonitor(
+        session: session,
+        stream: const DeviceStreamInfo(
+          id: 'eeg',
+          displayName: 'EEG',
+          kind: StreamKind.eeg,
+          availability: StreamAvailability.active,
+          sampleRateHz: 250,
+          numChannels: 4,
+        ),
+        channels: [
+          for (final label in ['Fp1', 'O1', 'Fp2', 'Fpz'])
+            FrontalTrendChannel(
+              label,
+              DeviceStreamChannelInfo(
+                name: '',
+                label: label,
+                unit: 'uV',
+                gain: 1,
+              ),
+            ),
+        ],
+        simulated: false,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: FrontalTrendPanel(monitor: monitor)),
+        ),
+      );
+      expect(monitor.selected, {0, 2, 3});
+      await tester.tap(find.text('确认前额通道并开始'));
+      await tester.pump();
+      expect(monitor.error, isNull);
+      expect(monitor.running, isTrue);
+
+      final clean = Float32List(4000);
+      final elevated = Float32List(4000);
+      final focusOnly = Float32List(4000);
+      final fatigueOnly = Float32List(4000);
+      for (var frame = 0; frame < 1000; frame++) {
+        final t = frame * 2 * pi / 250;
+        final sample = 5 * sin(6 * t) + 10 * sin(10 * t) + 5 * sin(18 * t);
+        final changed = 9 * sin(6 * t) + 5 * sin(10 * t) + 9 * sin(18 * t);
+        for (final channel in [0, 2, 3]) {
+          clean[frame * 4 + channel] = sample;
+          elevated[frame * 4 + channel] = changed;
+          focusOnly[frame * 4 + channel] = sample + 5 * sin(18 * t);
+          fatigueOnly[frame * 4 + channel] = sample + 5 * sin(6 * t);
+        }
+      }
+      final dirty = Float32List.fromList(clean);
+      for (var frame = 0; frame < 1000; frame++) {
+        dirty[frame * 4] = 0;
+        dirty[frame * 4 + 2] = 0;
+      }
+      var timestamp = 0;
+      Future<void> send(Float32List data) async {
+        session.raw.samples.add(
+          SampleBlock(
+            startTimestamp: timestamp,
+            sampleRateHz: 250,
+            numChannels: 4,
+            frameCount: data.length ~/ 4,
+            data: data,
+          ),
+        );
+        timestamp += 4000000;
+        await tester.pump();
+      }
+
+      expect(find.textContaining('暂时无法判断'), findsOneWidget);
+      await send(dirty);
+      expect(find.textContaining('校准需要 3 路'), findsOneWidget);
+      for (var i = 0; i < 8; i++) {
+        await send(clean);
+      }
+      expect(
+        find.textContaining('8/8'),
+        findsOneWidget,
+        reason:
+            'monitor: ${monitor.error}; status: ${monitor.latest?.status}; '
+            'windows: ${monitor.latest?.baselineWindows}',
+      );
+      await send(clean);
+      expect(find.text('专注  50 · 接近基线'), findsOneWidget);
+      expect(find.text('疲劳  50 · 接近基线'), findsOneWidget);
+      expect(find.text('专注相关信号和开始时相近'), findsOneWidget);
+      expect(find.text('疲劳相关信号和开始时相近'), findsOneWidget);
+      expect(find.text('可能较专注'), findsNothing);
+      expect(find.text('可能出现疲劳'), findsNothing);
+      await send(focusOnly);
+      expect(find.text('可能较专注'), findsOneWidget);
+      expect(find.text('可能出现疲劳'), findsNothing);
+      expect(find.text('当前没有明显的疲劳上升信号'), findsOneWidget);
+      await send(fatigueOnly);
+      expect(find.text('可能较专注'), findsNothing);
+      expect(find.text('可能出现疲劳'), findsOneWidget);
+      expect(find.textContaining('专注相关信号比开始时弱'), findsOneWidget);
+      await send(elevated);
+      expect(find.text('可能较专注'), findsOneWidget);
+      expect(find.text('可能出现疲劳'), findsOneWidget);
+      expect(find.textContaining('两项指标都升高'), findsOneWidget);
+      timestamp += 4000000;
+      await send(Float32List.sublistView(elevated, 0, 2000));
+      expect(find.textContaining('EEG 数据不连续'), findsOneWidget);
+      expect(find.text('可能较专注'), findsNothing);
+      expect(find.text('可能出现疲劳'), findsNothing);
+      timestamp += 4000000;
+      await send(dirty);
+      expect(find.textContaining('信号质量不足'), findsOneWidget);
+      expect(find.textContaining('专注相关信号'), findsNothing);
+      expect(find.textContaining('疲劳相关信号'), findsNothing);
+      expect(find.textContaining('评分至少需要 2 路'), findsOneWidget);
+      expect(find.textContaining('眨眼'), findsOneWidget);
+      expect(find.text('可能较专注'), findsNothing);
+      expect(find.text('可能出现疲劳'), findsNothing);
+      expect(find.text('专注  —'), findsOneWidget);
+      expect(find.text('疲劳  —'), findsOneWidget);
+      await send(elevated);
+      expect(find.text('可能较专注'), findsOneWidget);
+
+      await tester.pump(FrontalTrendMonitor.staleAfter);
+      expect(find.textContaining('数据已过期'), findsOneWidget);
+      expect(find.text('专注  —'), findsOneWidget);
+      expect(find.text('疲劳  —'), findsOneWidget);
+      expect(find.text('可能较专注'), findsNothing);
+      expect(find.text('可能出现疲劳'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      monitor.dispose();
+      expect(session.raw.closed, isTrue);
+    },
+    skip: !Platform.environment.containsKey('AXON_LIB_PATH'),
+  );
+}
+
+class _UnusedSession extends Fake implements AxonSession {}
+
+class _RawSession extends Fake implements AxonSession {
+  final raw = _RawSubscription();
+
+  @override
+  AxonSubscription subscribeRaw(
+    String streamId, {
+    Iterable<DeliveryKind> deliveryKinds = DeliveryKind.values,
+  }) => raw;
+}
+
+class _RawSubscription extends Fake implements AxonSubscription {
+  final samples = StreamController<SampleBlock>.broadcast(sync: true);
+  bool closed = false;
+
+  @override
+  Stream<SampleBlock> get signal => samples.stream;
+
+  @override
+  void dispose() {
+    closed = true;
+    unawaited(samples.close());
+  }
+}

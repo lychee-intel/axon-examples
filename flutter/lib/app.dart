@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:axon_dart/axon.dart';
 import 'package:flutter/material.dart';
 
+import 'frontal_trends.dart';
 import 'spectrum_canvas.dart';
 import 'signal_canvas.dart';
 import 'waveform.dart';
@@ -44,9 +45,10 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   String? _selectedSerial;
   AxonSession? _session;
   AxonSubscription? _subscription;
+  FrontalTrendMonitor? _trendMonitor;
   List<String> _channelLabels = const [];
   int _channel = 0;
-  int _viewMode = 0; // 0=波形 1=频谱 2=信号
+  int _viewMode = 0; // 0=波形 1=频谱 2=信号 3=趋势
   /// Dart 侧维护的滤波器链（每次 start 时重建 native pipeline）。
   final List<FilterEntry> _filters = [FilterEntry()]; // 默认带一个 40Hz 低通
 
@@ -253,9 +255,22 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
         ..configureSpectrum()
         ..configureBandPower()
         ..configureCognitive();
+      final trendMonitor = FrontalTrendMonitor(
+        session: session,
+        stream: eeg,
+        channels: [
+          for (final (index, label) in labels.indexed)
+            FrontalTrendChannel(
+              label,
+              index < channels.length ? channels[index] : null,
+            ),
+        ],
+        simulated: _simulators.containsKey(serial),
+      );
       setState(() {
         _session = session;
         _subscription = subscription;
+        _trendMonitor = trendMonitor;
         _channelLabels = labels;
         _channel = 0;
       });
@@ -271,14 +286,20 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
 
   void _stop() {
     final session = _session;
+    final trendMonitor = _trendMonitor;
     setState(() {
       _session = null;
       _subscription = null;
+      _trendMonitor = null;
       _channelLabels = const [];
       _channel = 0;
     });
     try {
-      session?.dispose();
+      try {
+        trendMonitor?.dispose();
+      } finally {
+        session?.dispose();
+      }
     } catch (error) {
       _showMessage('停止采集失败：$error');
     }
@@ -329,7 +350,11 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
     _blePoll?.cancel();
     _bleCapture?.dispose();
     _deviceWatch?.cancel();
-    _axon?.dispose();
+    try {
+      _trendMonitor?.dispose();
+    } finally {
+      _axon?.dispose();
+    }
     super.dispose();
   }
 
@@ -404,7 +429,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
                   icon: const Icon(Icons.stop),
                   label: const Text('停止'),
                 ),
-                if (_running)
+                if (_running && _viewMode != 3)
                   DropdownButton<int>(
                     value: _channel,
                     items: _channelLabels
@@ -436,6 +461,11 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
                       label: Text('信号'),
                       icon: Icon(Icons.insights),
                     ),
+                    ButtonSegment(
+                      value: 3,
+                      label: Text('趋势'),
+                      icon: Icon(Icons.timeline),
+                    ),
                   ],
                   selected: {_viewMode},
                   onSelectionChanged: (sel) =>
@@ -465,23 +495,22 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
                 child: ClipRRect(
                   key: ValueKey(_subscription),
                   borderRadius: BorderRadius.circular(8),
-                  child: _viewMode == 1
-                      ? SpectrumCanvas(
-                          stream:
-                              _subscription?.spectrum ?? const Stream.empty(),
-                          channel: _channel,
-                        )
-                      : _viewMode == 2
-                      ? SignalCanvas(
-                          stream:
-                              _subscription?.bandPower ?? const Stream.empty(),
-                          cognitiveStream: _subscription?.cognitive,
-                        )
-                      : WaveformCanvas(
-                          stream: _subscription?.signal ?? const Stream.empty(),
-                          numChannels: _channelLabels.length,
-                          channelLabels: _channelLabels,
-                        ),
+                  child: switch (_viewMode) {
+                    1 => SpectrumCanvas(
+                      stream: _subscription?.spectrum ?? const Stream.empty(),
+                      channel: _channel,
+                    ),
+                    2 => SignalCanvas(
+                      stream: _subscription?.bandPower ?? const Stream.empty(),
+                      cognitiveStream: _subscription?.cognitive,
+                    ),
+                    3 => FrontalTrendPanel(monitor: _trendMonitor),
+                    _ => WaveformCanvas(
+                      stream: _subscription?.signal ?? const Stream.empty(),
+                      numChannels: _channelLabels.length,
+                      channelLabels: _channelLabels,
+                    ),
+                  },
                 ),
               ),
             ),
