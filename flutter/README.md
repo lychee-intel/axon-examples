@@ -1,8 +1,8 @@
 # flutter_demo
 
-Flutter 桌面示例使用 `axon_dart` 显示实时 EEG 波形、频谱和频段功率，也可以用前额 EEG 观察本次活动中的专注与疲劳相关趋势。
+Flutter 示例使用 `axon_dart` 显示实时 EEG 波形、频谱和频段功率，也可以用前额 EEG 观察本次活动中的专注与疲劳相关趋势。
 
-应用启动后会发现已接入 Axon 的力之设备。Windows 上连接 BCS100 蓝牙真机时，点击“连接蓝牙设备”，从扫描结果中按广播名称和地址选择设备。收到设备数据后，在采集设备列表中选择 BCS100，点击“进入数据采集”，再点击“开始”。BCS100 显示一个 `CH1` 通道。
+应用启动后会发现已接入 Axon 的力之设备。在 Windows 和 Android 上连接 BCS100 蓝牙真机时，点击“连接蓝牙设备”，从扫描结果中按广播名称和地址选择设备。收到设备数据后，在采集设备列表中选择 BCS100，点击“进入数据采集”，再点击“开始”。BCS100 显示一个 `CH1` 通道。
 
 点击“停止”结束本次采集，返回“选择设备”后点击“断开蓝牙设备”释放蓝牙连接。连接失败或掉线时，界面会显示原因，可重新扫描并连接。BLE 采集需要下文重新构建的原生库。macOS 暂不支持此 BLE 连接方式。
 
@@ -22,7 +22,23 @@ Flutter 桌面示例使用 `axon_dart` 显示实时 EEG 波形、频谱和频段
 
 这些分数是频谱变化的实验性指标，尚未经儿童行为标注验证。请结合当时的任务与实际表现解读，仅用于观察同一儿童在本次活动中的变化。年龄和睁闭眼状态都会影响儿童前额 EEG。[儿童单通道前额 EEG 研究](https://pubmed.ncbi.nlm.nih.gov/32735462/)
 
-## 运行
+## Android 运行
+
+支持 Android 7.0（API 24）及以上的 arm64 真机和 x86_64 模拟器。安装 Flutter、Android SDK / NDK、PowerShell 7 和仓库要求的 Rust 工具链。将 `axon` 与 `axon-examples` 放在同一个父目录下，然后在 `axon-examples/flutter` 运行以下命令。
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo install cargo-ndk --version 4.1.2 --locked
+pwsh -File ./build-android-native.ps1
+flutter devices
+flutter run -d <Android 设备 ID>
+```
+
+脚本构建两种架构的 `libaxon.so`，并从 Cargo 锁定的 btleplug 版本准备匹配的 Java 源码。Gradle 将这些产物打进 APK，应用自动加载原生库。更新 Axon 源码或执行 `flutter clean` 后重新运行脚本。要生成 APK，执行 `flutter build apk --target-platform android-arm64,android-x64`。
+
+连接 BCS100 时先打开系统蓝牙。Android 12 及以上首次扫描时允许“附近设备”权限。Android 7–11 需要允许位置权限并打开系统定位。Android 模拟器上可使用示例内的“添加模拟器”验证 EEG 采集流程。
+
+## 桌面运行
 
 1. 在相邻的 `axon` 仓库根目录构建当前源码对应的原生库。前额趋势功能需要本次新增的原生算法接口。
 

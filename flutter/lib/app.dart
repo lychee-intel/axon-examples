@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:axon_dart/axon.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'frontal_trends.dart';
 import 'spectrum_canvas.dart';
@@ -110,6 +111,15 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
       _bleMessage = '正在扫描附近的蓝牙设备…';
     });
     try {
+      if (Platform.isAndroid) {
+        const android = MethodChannel('axon_demo/bluetooth');
+        final granted = await android.invokeMethod<bool>('requestPermissions');
+        if (!mounted) return;
+        if (granted != true) {
+          setState(() => _bleMessage = '请在系统设置中允许蓝牙扫描所需的权限');
+          return;
+        }
+      }
       final devices = await LycheeBleProvisioning.scan();
       if (!mounted) return;
       if (devices.isEmpty) {
@@ -394,7 +404,10 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
             ),
         ],
       ),
-      body: _acquisitionStep ? _buildAcquisition() : _buildDeviceSelection(),
+      body: SafeArea(
+        top: false,
+        child: _acquisitionStep ? _buildAcquisition() : _buildDeviceSelection(),
+      ),
     );
   }
 
@@ -436,7 +449,9 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
                   icon: const Icon(Icons.add),
                   label: const Text('添加模拟器'),
                 ),
-                if (Platform.isWindows || Platform.isLinux)
+                if (Platform.isWindows ||
+                    Platform.isLinux ||
+                    Platform.isAndroid)
                   OutlinedButton.icon(
                     onPressed: _bleCapture != null
                         ? () => _disconnectBle()
