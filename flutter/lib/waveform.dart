@@ -185,7 +185,7 @@ class _WaveformCanvasState extends State<WaveformCanvas> {
     }
 
     for (var c = 0; c < nch && c < _channels.length; c++) {
-      _channels[c].addSlice(block.data, c, block.numSamples, nch);
+      _channels[c].addSlice(block.data, c, block.frameCount, nch);
     }
     _frame++;
 

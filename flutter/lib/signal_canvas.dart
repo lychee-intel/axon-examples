@@ -23,7 +23,7 @@ const _metricColors = [
 
 const _metricLabels = ['Focus', 'Calm', 'SQI'];
 
-/// 实时信号分析画布：订阅 [stream] 的 SignalBlock，
+/// 实时信号分析画布：订阅 [stream] 的 BandPowerBlock，
 /// 上半部分画 7 频段功率柱状图，下半部分显示 3 个认知指标。
 /// 认知指标来自独立的 [cognitiveStream]（CognitiveMetrics）。
 class SignalCanvas extends StatefulWidget {
@@ -33,7 +33,7 @@ class SignalCanvas extends StatefulWidget {
     this.cognitiveStream,
   });
 
-  final Stream<SignalBlock> stream;
+  final Stream<BandPowerBlock> stream;
   final Stream<CognitiveMetrics>? cognitiveStream;
 
   @override
@@ -41,9 +41,9 @@ class SignalCanvas extends StatefulWidget {
 }
 
 class _SignalCanvasState extends State<SignalCanvas> {
-  StreamSubscription<SignalBlock>? _sub;
+  StreamSubscription<BandPowerBlock>? _sub;
   StreamSubscription<CognitiveMetrics>? _cogSub;
-  SignalBlock? _last;
+  BandPowerBlock? _last;
   CognitiveMetrics? _lastMetrics;
   double _maxPower = 1.0;
   static const _maxFps = 30;
@@ -57,7 +57,7 @@ class _SignalCanvasState extends State<SignalCanvas> {
     _cogSub = widget.cognitiveStream?.listen((m) => _lastMetrics = m);
   }
 
-  void _onBlock(SignalBlock block) {
+  void _onBlock(BandPowerBlock block) {
     _last = block;
     var max = 0.0;
     for (var i = 0; i < 7; i++) {
@@ -119,7 +119,7 @@ class _SignalPainter extends CustomPainter {
     required this.bgColor,
   });
 
-  final SignalBlock? block;
+  final BandPowerBlock? block;
   final CognitiveMetrics? metrics;
   final double maxPower;
   final Color textColor;
