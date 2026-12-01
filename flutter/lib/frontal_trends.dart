@@ -52,7 +52,7 @@ class FrontalTrendChannel {
 
 class FrontalTrendMonitor extends ChangeNotifier {
   FrontalTrendMonitor({
-    required this.session,
+    required this.samples,
     required this.stream,
     required this.channels,
     required this.simulated,
@@ -69,7 +69,7 @@ class FrontalTrendMonitor extends ChangeNotifier {
   static const staleAfter = Duration(seconds: 5);
   static const historySpan = Duration(minutes: 2);
   static const _maxHistory = 600;
-  final AxonSession session;
+  final Stream<SampleBlock> samples;
   final DeviceStreamInfo stream;
   final List<FrontalTrendChannel> channels;
   final bool simulated;
@@ -77,7 +77,6 @@ class FrontalTrendMonitor extends ChangeNotifier {
   final history = <FrontalEegTrendEvent>[];
 
   FrontalEegTrends? _analyzer;
-  AxonSubscription? _raw;
   StreamSubscription<SampleBlock>? _listener;
   Timer? _staleTimer;
   bool stale = false;
@@ -116,11 +115,7 @@ class FrontalTrendMonitor extends ChangeNotifier {
         sampleRateHz: stream.sampleRateHz,
         channelCount: inputs.length,
       );
-      final raw = _raw = session.subscribeRaw(
-        stream.id,
-        deliveryKinds: [DeliveryKind.samples],
-      );
-      _listener = raw.signal.listen(
+      _listener = samples.listen(
         (block) {
           try {
             if (block.numChannels != channels.length ||
@@ -196,14 +191,11 @@ class FrontalTrendMonitor extends ChangeNotifier {
     _staleTimer?.cancel();
     unawaited(_listener?.cancel());
     _listener = null;
-    final raw = _raw;
-    _raw = null;
     final analyzer = _analyzer;
     _analyzer = null;
     try {
-      raw?.dispose();
-    } finally {
       analyzer?.dispose();
+    } finally {
       history.clear();
       stale = false;
     }

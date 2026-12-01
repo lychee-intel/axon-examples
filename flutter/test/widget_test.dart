@@ -133,6 +133,7 @@ void main() {
         final monitor = tester
             .widget<FrontalTrendPanel>(find.byType(FrontalTrendPanel))
             .monitor!;
+        expect(monitor.samples, same(waveform.stream));
         expect(monitor.error, isNull);
         expect(monitor.running, isTrue);
         expect(find.text('停止趋势监测'), findsOneWidget);

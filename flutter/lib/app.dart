@@ -282,7 +282,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
         ..configureBandPower()
         ..configureCognitive();
       final trendMonitor = FrontalTrendMonitor(
-        session: session,
+        samples: subscription.signal,
         stream: eeg,
         channels: [
           for (final (index, label) in labels.indexed)

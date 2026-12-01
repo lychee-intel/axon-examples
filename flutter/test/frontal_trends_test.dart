@@ -22,7 +22,7 @@ void main() {
     },
   );
 
-  test('extracts three interleaved raw channels in microvolts', () {
+  test('extracts three interleaved channels in microvolts', () {
     final block = SampleBlock(
       startTimestamp: 0,
       sampleRateHz: 250,
@@ -47,7 +47,7 @@ void main() {
     tester,
   ) async {
     final monitor = FrontalTrendMonitor(
-      session: _UnusedSession(),
+      samples: const Stream.empty(),
       stream: const DeviceStreamInfo(
         id: 'eeg',
         displayName: 'EEG',
@@ -97,9 +97,11 @@ void main() {
   testWidgets(
     'renders three-channel trends, masks poor windows and expires fresh scores',
     (tester) async {
-      final session = _RawSession();
+      final samples = StreamController<SampleBlock>.broadcast(sync: true);
+      var waveformBlocks = 0;
+      final waveform = samples.stream.listen((_) => waveformBlocks++);
       final monitor = FrontalTrendMonitor(
-        session: session,
+        samples: samples.stream,
         stream: const DeviceStreamInfo(
           id: 'eeg',
           displayName: 'EEG',
@@ -155,7 +157,7 @@ void main() {
       }
       var timestamp = 0;
       Future<void> send(Float32List data) async {
-        session.raw.samples.add(
+        samples.add(
           SampleBlock(
             startTimestamp: timestamp,
             sampleRateHz: 250,
@@ -186,6 +188,17 @@ void main() {
         );
       } else {
         expect(find.text('当前运行库未提供具体质检数据。'), findsOneWidget);
+      }
+      final largeSwing = Float32List.fromList(clean)
+        ..[0] = 125
+        ..[4] = -125;
+      await send(largeSwing);
+      expect(monitor.latest?.baselineWindows, 0);
+      if (monitor.latest!.qualityFailures != null) {
+        expect(
+          find.textContaining('Fp1 · 峰峰值未通过 · 实测 250 µV · 合格要求 ≤ 200 µV'),
+          findsOneWidget,
+        );
       }
       for (var i = 0; i < 8; i++) {
         await send(clean);
@@ -289,34 +302,12 @@ void main() {
       expect(find.text('近期信号频繁受扰'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       monitor.dispose();
-      expect(session.raw.closed, isTrue);
+      final blocksBeforeDispose = waveformBlocks;
+      await send(clean);
+      expect(waveformBlocks, blocksBeforeDispose + 1);
+      unawaited(waveform.cancel());
+      unawaited(samples.close());
     },
     skip: !Platform.environment.containsKey('AXON_LIB_PATH'),
   );
-}
-
-class _UnusedSession extends Fake implements AxonSession {}
-
-class _RawSession extends Fake implements AxonSession {
-  final raw = _RawSubscription();
-
-  @override
-  AxonSubscription subscribeRaw(
-    String streamId, {
-    Iterable<DeliveryKind> deliveryKinds = DeliveryKind.values,
-  }) => raw;
-}
-
-class _RawSubscription extends Fake implements AxonSubscription {
-  final samples = StreamController<SampleBlock>.broadcast(sync: true);
-  bool closed = false;
-
-  @override
-  Stream<SampleBlock> get signal => samples.stream;
-
-  @override
-  void dispose() {
-    closed = true;
-    unawaited(samples.close());
-  }
 }
