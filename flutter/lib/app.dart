@@ -59,7 +59,12 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   int _channel = 0;
   int _viewMode = 0; // 0=波形 1=频谱 2=信号 3=趋势
   /// Dart 侧维护的滤波器链（每次 start 时重建 native pipeline）。
-  final List<FilterEntry> _filters = [FilterEntry()]; // 默认带一个 40Hz 低通
+  // 串联高通和低通，分别设置带通的两个截止频率。
+  final List<FilterEntry> _filters = [
+    FilterEntry(kind: FilterKind.highPass, cutoffHz: 0.4),
+    FilterEntry(kind: FilterKind.lowPass, cutoffHz: 70),
+    FilterEntry(kind: FilterKind.notch, cutoffHz: 50, order: 1, q: 20),
+  ];
 
   bool get _running => _session != null;
   LycheeBleCapture? _bleCapture;

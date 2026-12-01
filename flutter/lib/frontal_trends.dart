@@ -216,6 +216,40 @@ class FrontalTrendMonitor extends ChangeNotifier {
   }
 }
 
+String _qualityDetail(FrontalEegQualityFailure failure) {
+  final (label, unit) = switch (failure.metric) {
+    'nonFiniteFraction' => ('无效样本比例', '%'),
+    'flatlineFraction' => ('平线比例', '%'),
+    'peakToPeakUv' => ('峰峰值', ' µV'),
+    'transientFraction' => ('突跳比例', '%'),
+    'maxJumpUv' => ('最大相邻样本差值', ' µV'),
+    'featurePowerUv2' => ('4–30 Hz 功率', ' µV²'),
+    'slowPowerFraction' => ('低频功率占比', '%'),
+    'highPowerFraction' => ('高频功率占比', '%'),
+    _ => (failure.metric, ''),
+  };
+  final comparison = switch (failure.comparison) {
+    'atLeast' => '≥ ',
+    'atMost' => '≤ ',
+    'lessThan' => '< ',
+    _ => '',
+  };
+  String format(double value, {bool exact = false}) {
+    final scaled = unit == '%' ? value * 100 : value;
+    final text = exact
+        ? scaled.toString()
+        : scaled.toStringAsFixed(3).replaceFirst(RegExp(r'\.?0+$'), '');
+    return '$text$unit';
+  }
+
+  final threshold = format(failure.threshold);
+  var measured = format(failure.measured);
+  if (measured == threshold && failure.measured != failure.threshold) {
+    measured = format(failure.measured, exact: true);
+  }
+  return '$label未通过 · 实测 $measured · 合格要求 $comparison$threshold';
+}
+
 class FrontalTrendPanel extends StatelessWidget {
   const FrontalTrendPanel({super.key, required this.monitor});
 
@@ -252,6 +286,7 @@ class FrontalTrendPanel extends StatelessWidget {
           _ => '正在等待 EEG 数据…暂时无法判断。',
         };
         final selectedCount = monitor.selected.length;
+        final inputOrder = monitor.selected.toList()..sort();
         final qualityRequirement =
             event != null && event.baselineWindows < event.baselineTarget
             ? '校准需要 $selectedCount 路信号都合格'
@@ -356,8 +391,16 @@ class FrontalTrendPanel extends StatelessWidget {
                 Text(
                   '$qualityRequirement。本次有 ${event!.validChannels}/$selectedCount 路信号合格。',
                 ),
+                if (event.qualityFailures == null)
+                  const Text('当前运行库未提供具体质检数据。'),
                 Text(monitor.simulated ? '正在等待合格的模拟信号。' : '可检查电极接触，并等待信号稳定。'),
               ],
+              for (final failure in event?.qualityFailures ?? const [])
+                if (failure.channelIndex >= 0 &&
+                    failure.channelIndex < inputOrder.length)
+                  Text(
+                    '${monitor.channels[inputOrder[failure.channelIndex]].label} · ${_qualityDetail(failure)}',
+                  ),
               if (ready && assessment == null) const Text('当前运行库仅提供原始趋势分。'),
               if (assessment != null &&
                   (ready || event?.status == FrontalEegTrendStatus.lowQuality))

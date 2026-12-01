@@ -32,7 +32,7 @@ class FilterEntry {
     this.kind = FilterKind.lowPass,
     this.cutoffHz = 40,
     this.cutoff2Hz = 60,
-    this.order = 4,
+    this.order = 2,
     this.q = 0.7,
   });
 
@@ -247,11 +247,27 @@ class _FilterTile extends StatelessWidget {
   final double sampleRateHz;
   final ValueChanged<FilterEntry> onChanged;
 
+  // Work in tenths of a hertz so the slider endpoints stay on the same grid.
+  int get _maxFrequencyTick => (sampleRateHz / 2 * 0.95 * 10).floor();
+
+  void _setFrequencies(FilterKind kind, int firstTick, int secondTick) {
+    final isBand = kind == FilterKind.bandPass || kind == FilterKind.bandStop;
+    final maxTick = _maxFrequencyTick;
+    final lower = firstTick.clamp(1, isBand ? maxTick - 1 : maxTick);
+    onChanged(FilterEntry(
+      kind: kind,
+      cutoffHz: lower / 10,
+      cutoff2Hz: isBand ? secondTick.clamp(lower + 1, maxTick) / 10 : entry.cutoff2Hz,
+      order: entry.order,
+      q: entry.q,
+    ));
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final nyquist = sampleRateHz / 2;
-    final maxCutoff = nyquist * 0.95;
+    final firstFrequency = entry.cutoffHz.toStringAsFixed(1);
+    final secondFrequency = entry.cutoff2Hz.toStringAsFixed(1);
 
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -286,13 +302,11 @@ class _FilterTile extends StatelessWidget {
                           .toList(),
                       onChanged: (k) {
                         if (k != null) {
-                          onChanged(FilterEntry(
-                            kind: k,
-                            cutoffHz: entry.cutoffHz,
-                            cutoff2Hz: entry.cutoff2Hz,
-                            order: entry.order,
-                            q: entry.q,
-                          ));
+                          _setFrequencies(
+                            k,
+                            (entry.cutoffHz * 10).round(),
+                            (entry.cutoff2Hz * 10).round(),
+                          );
                         }
                       },
                     ),
@@ -300,8 +314,8 @@ class _FilterTile extends StatelessWidget {
                   const SizedBox(width: 6),
                   Text(
                     entry.needsCutoff2
-                        ? '${entry.cutoffHz.round()}–${entry.cutoff2Hz.round()} Hz'
-                        : '${entry.cutoffHz.round()} Hz',
+                        ? '$firstFrequency–$secondFrequency Hz'
+                        : '$firstFrequency Hz',
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -324,13 +338,17 @@ class _FilterTile extends StatelessWidget {
             ),
           ),
           // ── expanded parameters ──
-          if (expanded) _buildParams(maxCutoff),
+          if (expanded) _buildParams(),
         ],
       ),
     );
   }
 
-  Widget _buildParams(double maxCutoff) {
+  Widget _buildParams() {
+    final maxTick = _maxFrequencyTick;
+    final firstMax = entry.needsCutoff2 ? maxTick - 1 : maxTick;
+    final firstTick = (entry.cutoffHz * 10).round().clamp(1, firstMax);
+    final secondTick = (entry.cutoff2Hz * 10).round();
     // 滑块标签：LP/HP 用 "Cutoff"，BP/BS 用 "From / To"，Notch 用 "Center"
     final (label1, label2) = switch (entry.kind) {
       FilterKind.lowPass || FilterKind.highPass => ('Cutoff', ''),
@@ -345,35 +363,25 @@ class _FilterTile extends StatelessWidget {
           // 第一个频率滑块
           _SliderRow(
             label: label1,
-            value: entry.cutoffHz,
-            min: 1,
-            max: maxCutoff,
-            decimals: 0,
+            value: firstTick / 10,
+            min: 0.1,
+            max: firstMax / 10,
+            decimals: 1,
+            divisions: firstMax - 1,
             suffix: ' Hz',
-            onChanged: (v) => onChanged(FilterEntry(
-              kind: entry.kind,
-              cutoffHz: v,
-              cutoff2Hz: entry.cutoff2Hz,
-              order: entry.order,
-              q: entry.q,
-            )),
+            onChanged: (v) => _setFrequencies(entry.kind, (v * 10).round(), secondTick),
           ),
           // 第二个频率滑块（仅 BP / BS）
           if (entry.needsCutoff2)
             _SliderRow(
               label: label2,
-              value: entry.cutoff2Hz.clamp(entry.cutoffHz + 1, maxCutoff),
-              min: entry.cutoffHz + 1,
-              max: maxCutoff,
-              decimals: 0,
+              value: secondTick.clamp(firstTick + 1, maxTick) / 10,
+              min: (firstTick + 1) / 10,
+              max: maxTick / 10,
+              decimals: 1,
+              divisions: maxTick - firstTick - 1,
               suffix: ' Hz',
-              onChanged: (v) => onChanged(FilterEntry(
-                kind: entry.kind,
-                cutoffHz: entry.cutoffHz,
-                cutoff2Hz: v,
-                order: entry.order,
-                q: entry.q,
-              )),
+              onChanged: (v) => _setFrequencies(entry.kind, firstTick, (v * 10).round()),
             ),
           // Order
           Row(
@@ -387,7 +395,7 @@ class _FilterTile extends StatelessWidget {
                 child: DropdownButton<int>(
                   value: entry.order,
                   isDense: true,
-                  items: [2, 4, 6, 8, 10, 12]
+                  items: [1, 2, 4, 6, 8, 10, 12]
                       .map((n) => DropdownMenuItem(value: n, child: Text('$n')))
                       .toList(),
                   onChanged: (v) {
@@ -469,7 +477,7 @@ class _SliderRow extends StatelessWidget {
             value: value.clamp(min, max),
             min: min,
             max: max,
-            divisions: divisions ?? (max - min).round().clamp(10, 500),
+            divisions: divisions == 0 ? null : divisions,
             onChanged: onChanged,
           ),
         ),

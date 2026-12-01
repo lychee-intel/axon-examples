@@ -171,6 +171,22 @@ void main() {
       expect(find.textContaining('暂时无法判断'), findsOneWidget);
       await send(dirty);
       expect(find.textContaining('校准需要 3 路'), findsOneWidget);
+      if (monitor.latest!.qualityFailures != null) {
+        final failures = monitor.latest!.qualityFailures!;
+        expect(failures.map((failure) => failure.channelIndex), [0, 0, 1, 1]);
+        expect(
+          find.textContaining('平线比例未通过 · 实测 100% · 合格要求 < 35%'),
+          findsNWidgets(2),
+        );
+        expect(find.textContaining('Fp2 · 平线比例未通过'), findsOneWidget);
+        expect(find.textContaining('Fpz · 平线比例未通过'), findsNothing);
+        expect(
+          find.textContaining('峰峰值未通过 · 实测 0 µV · 合格要求 ≥ 0.5 µV'),
+          findsNWidgets(2),
+        );
+      } else {
+        expect(find.text('当前运行库未提供具体质检数据。'), findsOneWidget);
+      }
       for (var i = 0; i < 8; i++) {
         await send(clean);
         expect(
