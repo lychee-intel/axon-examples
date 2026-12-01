@@ -20,6 +20,12 @@ class AxonDemoApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.blueGrey),
+        fontFamilyFallback: const [
+          'Microsoft YaHei UI',
+          'PingFang SC',
+          'Noto Sans CJK SC',
+          'Noto Sans SC',
+        ],
         useMaterial3: true,
       ),
       home: const AxonDemoScreen(),

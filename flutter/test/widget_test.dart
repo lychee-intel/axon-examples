@@ -12,6 +12,21 @@ import 'package:flutter_demo/waveform.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('Chinese button labels inherit the app font fallback', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const AxonDemoApp());
+
+    final label = find.descendant(
+      of: find.text('进入数据采集'),
+      matching: find.byType(RichText),
+    );
+    expect(
+      tester.widget<RichText>(label).text.style?.fontFamilyFallback,
+      contains('Microsoft YaHei UI'),
+    );
+  });
+
   for (final (simulator, channelCount, selectedChannels, readyWindows) in [
     ('BCS100', 1, ['CH1'], 2),
     ('自定义 EEG', 19, ['EEG 1', 'EEG 2', 'EEG 13'], 3),

@@ -221,7 +221,8 @@ class _WaveformCanvasState extends State<WaveformCanvas> {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final chart = RepaintBoundary(
       child: CustomPaint(
         painter: _WaveformPainter(
@@ -233,6 +234,10 @@ class _WaveformCanvasState extends State<WaveformCanvas> {
           channelUnits: widget.channelUnits,
           baselineColor: scheme.outlineVariant,
           textColor: scheme.onSurfaceVariant,
+          channelLabelStyle: TextStyle(
+            fontSize: 9,
+            fontFamilyFallback: theme.textTheme.bodySmall?.fontFamilyFallback,
+          ),
         ),
         size: Size.infinite,
       ),
@@ -259,6 +264,7 @@ class _WaveformPainter extends CustomPainter {
     required this.channelUnits,
     required this.baselineColor,
     required this.textColor,
+    required this.channelLabelStyle,
   });
 
   final List<_RingBuffer> channels;
@@ -269,6 +275,7 @@ class _WaveformPainter extends CustomPainter {
   final List<String> channelUnits;
   final Color baselineColor;
   final Color textColor;
+  final TextStyle channelLabelStyle;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -319,7 +326,7 @@ class _WaveformPainter extends CustomPainter {
             if (c < channelUnits.length && channelUnits[c].isNotEmpty)
               channelUnits[c],
           ].join('\n'),
-          style: TextStyle(fontSize: 9, color: color),
+          style: channelLabelStyle.copyWith(color: color),
         ),
         textDirection: ui.TextDirection.ltr,
         maxLines: 2,
@@ -470,5 +477,6 @@ class _WaveformPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_WaveformPainter old) => old.frame != frame;
+  bool shouldRepaint(_WaveformPainter old) =>
+      old.frame != frame || old.channelLabelStyle != channelLabelStyle;
 }

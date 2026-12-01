@@ -256,7 +256,7 @@ class FrontalTrendPanel extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           children: [
             Text('专注与疲劳趋势', style: Theme.of(context).textTheme.titleLarge),
-            const Text('两项指标均为实验性 EEG 频段趋势，尚未验证能否评估儿童行为。'),
+            const Text('两项趋势反映 EEG 信号相对基线的变化，可结合孩子当时的表现一起观察。'),
             if (monitor.simulated) const Text('模拟 EEG · 仅用于演示'),
             if (!monitor.supported)
               const Text('趋势监测需要均匀采样的 EEG 数据。')
