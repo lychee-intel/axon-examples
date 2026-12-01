@@ -114,6 +114,7 @@ class FrontalTrendMonitor extends ChangeNotifier {
       final analyzer = _analyzer = FrontalEegTrends(
         sampleRateHz: stream.sampleRateHz,
         channelCount: inputs.length,
+        qualityFallback: true,
       );
       _listener = samples.listen(
         (block) {
@@ -259,8 +260,8 @@ class FrontalTrendPanel extends StatelessWidget {
         final event = monitor.latest;
         final scheme = Theme.of(context).colorScheme;
         final ready = event?.status == FrontalEegTrendStatus.ready;
-        final focus = ready ? event?.focus : null;
-        final fatigue = ready ? event?.fatigue : null;
+        final focus = event?.focus;
+        final fatigue = event?.fatigue;
         final assessment = event?.assessment;
         final (focusIcon, focusLabel) = switch (assessment?.focusLevel) {
           FrontalEegTrendState.lower => (Icons.center_focus_weak, '专注偏低'),
@@ -271,6 +272,8 @@ class FrontalTrendPanel extends StatelessWidget {
         final status = switch (event?.status) {
           FrontalEegTrendStatus.calibrating =>
             '正在校准个人基线（${event!.baselineWindows}/${event.baselineTarget}），暂时无法判断。',
+          FrontalEegTrendStatus.lowQuality when focus != null =>
+            '信号质量不足，当前分数仅供参考。',
           FrontalEegTrendStatus.lowQuality => '信号质量不足，暂时无法判断。',
           FrontalEegTrendStatus.missingData => 'EEG 数据不连续，暂时无法判断。',
           FrontalEegTrendStatus.ready => '与本次采集的个人基线比较',
@@ -279,10 +282,6 @@ class FrontalTrendPanel extends StatelessWidget {
         };
         final selectedCount = monitor.selected.length;
         final inputOrder = monitor.selected.toList()..sort();
-        final qualityRequirement =
-            event != null && event.baselineWindows < event.baselineTarget
-            ? '校准需要 $selectedCount 路信号都合格'
-            : '评分至少需要 ${selectedCount ~/ 2 + 1} 路信号合格';
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
@@ -380,9 +379,9 @@ class FrontalTrendPanel extends StatelessWidget {
                   ),
                 ),
               if (event?.status == FrontalEegTrendStatus.lowQuality) ...[
-                Text(
-                  '$qualityRequirement。本次有 ${event!.validChannels}/$selectedCount 路信号合格。',
-                ),
+                if (event!.baselineWindows < event.baselineTarget)
+                  Text('校准需要 $selectedCount 路信号都合格。'),
+                Text('本次有 ${event.validChannels}/$selectedCount 路信号合格。'),
                 if (event.qualityFailures == null)
                   const Text('当前运行库未提供具体质检数据。'),
                 Text(monitor.simulated ? '正在等待合格的模拟信号。' : '可检查电极接触，并等待信号稳定。'),
@@ -540,7 +539,7 @@ class _TrendPainter extends CustomPainter {
     int? previousTime;
     for (final event in history) {
       final value = focus ? event.focus : event.fatigue;
-      if (event.status != FrontalEegTrendStatus.ready || value == null) {
+      if (value == null) {
         previous = null;
         previousTime = null;
         continue;

@@ -95,7 +95,7 @@ void main() {
   });
 
   testWidgets(
-    'renders three-channel trends, masks poor windows and expires fresh scores',
+    'renders three-channel trends through poor windows and expires scores',
     (tester) async {
       final samples = StreamController<SampleBlock>.broadcast(sync: true);
       var waveformBlocks = 0;
@@ -269,16 +269,23 @@ void main() {
       expect(find.text('较为专注'), findsNothing);
       expect(find.text('疲劳倾向'), findsNothing);
       timestamp += 4000000;
-      await send(dirty);
-      expect(find.textContaining('信号质量不足'), findsOneWidget);
+      final dirtyFocus = Float32List.fromList(focusOnly);
+      for (var frame = 0; frame < 1000; frame++) {
+        dirtyFocus[frame * 4] = 0;
+        dirtyFocus[frame * 4 + 2] = 0;
+        dirtyFocus[frame * 4 + 3] *= 10;
+      }
+      await send(dirtyFocus);
+      expect(monitor.latest?.validChannels, 0);
+      expect(monitor.latest?.focus?.score, allOf(isNotNull, greaterThan(60)));
+      expect(find.textContaining(RegExp(r'^专注  \d')), findsOneWidget);
+      expect(find.textContaining(RegExp(r'^疲劳  \d')), findsOneWidget);
+      expect(find.textContaining('当前分数仅供参考'), findsOneWidget);
       expect(find.textContaining('专注相关信号'), findsNothing);
       expect(find.textContaining('疲劳相关信号'), findsNothing);
-      expect(find.textContaining('评分至少需要 2 路'), findsOneWidget);
       expect(find.textContaining('电极接触'), findsOneWidget);
       expect(find.text('较为专注'), findsNothing);
       expect(find.text('疲劳倾向'), findsNothing);
-      expect(find.text('专注  —'), findsOneWidget);
-      expect(find.text('疲劳  —'), findsOneWidget);
       await send(dirty);
       await send(dirty);
       await send(elevated);
@@ -292,6 +299,12 @@ void main() {
           findsOneWidget,
         );
       }
+
+      await send(Float32List(clean.length));
+      expect(find.text('专注  —'), findsOneWidget);
+      expect(find.text('疲劳  —'), findsOneWidget);
+      await send(elevated);
+      expect(find.textContaining(RegExp(r'^专注  \d')), findsOneWidget);
 
       await tester.pump(FrontalTrendMonitor.staleAfter);
       expect(find.textContaining('数据已过期'), findsOneWidget);
