@@ -276,8 +276,9 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   }
 
   String _deviceDetails(DeviceInfo device) {
-    final source = _simulators.containsKey(device.serial) ? '模拟' : '实际设备';
-    return '$source · ${device.serial}';
+    return _simulators.containsKey(device.serial)
+        ? device.serial
+        : '实际设备 · ${device.serial}';
   }
 
   void _start() {

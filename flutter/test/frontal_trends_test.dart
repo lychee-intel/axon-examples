@@ -46,6 +46,11 @@ void main() {
   testWidgets('requires explicit selection for an unlabeled EEG site', (
     tester,
   ) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: FrontalTrendPanel(monitor: null))),
+    );
+    expect(find.widgetWithText(Chip, '等待设备'), findsOneWidget);
+
     final monitor = FrontalTrendMonitor(
       samples: const Stream.empty(),
       stream: const DeviceStreamInfo(
@@ -76,6 +81,7 @@ void main() {
       ),
     );
     final start = find.widgetWithText(FilledButton, '确认前额通道并开始');
+    expect(find.widgetWithText(Chip, '等待开始'), findsOneWidget);
     bool startEnabled() => tester.widget<FilledButton>(start).onPressed != null;
     expect(startEnabled(), isFalse);
     expect(
@@ -171,7 +177,30 @@ void main() {
       }
 
       expect(find.text('正在等待 EEG 数据。'), findsOneWidget);
+      expect(find.widgetWithText(Chip, '等待数据'), findsOneWidget);
+      final qualityWarning = find.byTooltip('查看信号质量详情');
+      Future<void> openQualityDetails() async {
+        await tester.tap(qualityWarning);
+        await tester.pumpAndSettle();
+        expect(find.text('信号质量详情'), findsOneWidget);
+      }
+
+      Future<void> closeQualityDetails() async {
+        await tester.tap(find.widgetWithText(TextButton, '关闭'));
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+      }
+
+      expect(qualityWarning, findsNothing);
       await send(dirty);
+      expect(qualityWarning, findsOneWidget);
+      expect(find.textContaining('校准需要 3 路'), findsNothing);
+      expect(find.textContaining('平线比例未通过'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('fatigueTrendChart')).hitTestable(),
+        findsOneWidget,
+      );
+      await openQualityDetails();
       expect(find.textContaining('校准需要 3 路'), findsOneWidget);
       if (monitor.latest!.qualityFailures != null) {
         final failures = monitor.latest!.qualityFailures!;
@@ -189,16 +218,19 @@ void main() {
       } else {
         expect(find.text('当前运行库未提供具体质检数据。'), findsOneWidget);
       }
+      await closeQualityDetails();
       final largeSwing = Float32List.fromList(clean)
         ..[0] = 125
         ..[4] = -125;
       await send(largeSwing);
       expect(monitor.latest?.baselineWindows, 0);
       if (monitor.latest!.qualityFailures != null) {
+        await openQualityDetails();
         expect(
           find.textContaining('Fp1 · 峰峰值未通过 · 实测 250 µV · 合格要求 ≤ 200 µV'),
           findsOneWidget,
         );
+        await closeQualityDetails();
       }
       for (var i = 0; i < 8; i++) {
         await send(clean);
@@ -218,12 +250,15 @@ void main() {
             'monitor: ${monitor.error}; status: ${monitor.latest?.status}; '
             'windows: ${monitor.latest?.baselineWindows}',
       );
+      expect(find.widgetWithText(Chip, '校准中'), findsOneWidget);
       await send(clean);
       expect(find.text('专注  50 · 接近基线'), findsOneWidget);
       expect(find.text('疲劳  50 · 接近基线'), findsOneWidget);
+      expect(qualityWarning, findsNothing);
       expect(
-        find.text(
-          monitor.latest?.assessment == null ? '当前运行库仅提供原始趋势分。' : '正在积累专注趋势数据',
+        find.widgetWithText(
+          Chip,
+          monitor.latest?.assessment == null ? '仅提供趋势分' : '评估中',
         ),
         findsOneWidget,
       );
@@ -237,26 +272,26 @@ void main() {
       await send(focusOnly);
       expect(find.text('可能较专注'), findsNothing);
       expect(find.text('可能出现疲劳'), findsNothing);
-      expect(find.text('较为专注'), findsNothing);
+      expect(find.widgetWithText(Chip, '专注'), findsNothing);
       await send(fatigueOnly);
       expect(find.text('可能较专注'), findsNothing);
       expect(find.text('可能出现疲劳'), findsNothing);
       expect(find.text('疲劳倾向'), findsNothing);
       await send(fatigueOnly);
       if (supportsAssessment) {
-        expect(find.text('专注偏低'), findsOneWidget);
+        expect(find.widgetWithText(Chip, '走神倾向'), findsOneWidget);
       }
       await send(clean);
       await send(focusOnly);
       if (supportsAssessment) {
-        expect(find.text('正在回升'), findsOneWidget);
+        expect(find.widgetWithText(Chip, '积极回升'), findsOneWidget);
         expect(find.widgetWithIcon(Chip, Icons.trending_up), findsOneWidget);
       }
       for (var i = 0; i < 3; i++) {
         await send(elevated);
       }
       if (supportsAssessment) {
-        expect(find.text('较为专注'), findsOneWidget);
+        expect(find.widgetWithText(Chip, '专注'), findsOneWidget);
         expect(find.text('疲劳倾向'), findsOneWidget);
         expect(
           find.widgetWithIcon(Chip, Icons.battery_2_bar_outlined),
@@ -266,7 +301,8 @@ void main() {
       timestamp += 4000000;
       await send(Float32List.sublistView(elevated, 0, 2000));
       expect(find.textContaining('EEG 数据不连续'), findsOneWidget);
-      expect(find.text('较为专注'), findsNothing);
+      expect(find.widgetWithText(Chip, '数据不连续'), findsOneWidget);
+      expect(find.widgetWithText(Chip, '专注'), findsNothing);
       expect(find.text('疲劳倾向'), findsNothing);
       timestamp += 4000000;
       final dirtyFocus = Float32List.fromList(focusOnly);
@@ -280,24 +316,28 @@ void main() {
       expect(monitor.latest?.focus?.score, allOf(isNotNull, greaterThan(60)));
       expect(find.textContaining(RegExp(r'^专注  \d')), findsOneWidget);
       expect(find.textContaining(RegExp(r'^疲劳  \d')), findsOneWidget);
-      expect(find.textContaining('当前分数仅供参考'), findsOneWidget);
+      expect(find.widgetWithText(Chip, '参考分'), findsOneWidget);
+      expect(find.textContaining('当前分数仅供参考'), findsNothing);
       expect(find.textContaining('专注相关信号'), findsNothing);
       expect(find.textContaining('疲劳相关信号'), findsNothing);
+      expect(find.textContaining('电极接触'), findsNothing);
+      await openQualityDetails();
+      expect(find.textContaining('当前分数仅供参考'), findsOneWidget);
       expect(find.textContaining('电极接触'), findsOneWidget);
-      expect(find.text('较为专注'), findsNothing);
+      await closeQualityDetails();
+      expect(find.widgetWithText(Chip, '专注'), findsNothing);
       expect(find.text('疲劳倾向'), findsNothing);
       await send(dirty);
       await send(dirty);
       await send(elevated);
-      expect(find.text('较为专注'), findsNothing);
+      expect(find.widgetWithText(Chip, '专注'), findsNothing);
       await send(elevated);
       if (supportsAssessment) {
-        expect(find.text('较为专注'), findsOneWidget);
-        expect(find.text('近期信号频繁受扰'), findsOneWidget);
-        expect(
-          find.widgetWithIcon(Chip, Icons.warning_amber_rounded),
-          findsOneWidget,
-        );
+        expect(find.widgetWithText(Chip, '专注'), findsOneWidget);
+        expect(qualityWarning, findsOneWidget);
+        await openQualityDetails();
+        expect(find.text('近期信号频繁受扰。'), findsOneWidget);
+        await closeQualityDetails();
       }
 
       await send(Float32List(clean.length));
@@ -307,12 +347,13 @@ void main() {
       expect(find.textContaining(RegExp(r'^专注  \d')), findsOneWidget);
 
       await tester.pump(FrontalTrendMonitor.staleAfter);
-      expect(find.textContaining('数据已过期'), findsOneWidget);
+      expect(find.text('数据已过期。请检查设备连接，等待新数据。'), findsOneWidget);
+      expect(find.widgetWithText(Chip, '数据已过期'), findsOneWidget);
       expect(find.text('专注  —'), findsOneWidget);
       expect(find.text('疲劳  —'), findsOneWidget);
-      expect(find.text('较为专注'), findsNothing);
+      expect(find.widgetWithText(Chip, '专注'), findsNothing);
       expect(find.text('疲劳倾向'), findsNothing);
-      expect(find.text('近期信号频繁受扰'), findsNothing);
+      expect(qualityWarning, findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       monitor.dispose();
       final blocksBeforeDispose = waveformBlocks;

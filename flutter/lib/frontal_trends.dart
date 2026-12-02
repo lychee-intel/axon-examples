@@ -250,38 +250,71 @@ class FrontalTrendPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final monitor = this.monitor;
     if (monitor == null) {
-      return const Center(child: Text('选择设备并开始采集后，可监测专注与疲劳趋势。'));
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _statusChip(
+              Icons.schedule,
+              '等待设备',
+              scheme.surfaceContainerHighest,
+              scheme.onSurfaceVariant,
+            ),
+            const SizedBox(height: 8),
+            const Text('选择设备并开始采集后，可监测专注与疲劳趋势。'),
+          ],
+        ),
+      );
     }
     return ListenableBuilder(
       listenable: monitor,
       builder: (context, _) {
         final event = monitor.latest;
-        final scheme = Theme.of(context).colorScheme;
         final ready = event?.status == FrontalEegTrendStatus.ready;
+        final lowQuality = event?.status == FrontalEegTrendStatus.lowQuality;
         final focus = event?.focus;
         final fatigue = event?.fatigue;
         final assessment = event?.assessment;
-        final (focusIcon, focusLabel) = switch (assessment?.focusLevel) {
-          FrontalEegTrendState.lower => (Icons.center_focus_weak, '专注偏低'),
-          FrontalEegTrendState.nearBaseline => (Icons.horizontal_rule, '接近基线'),
-          FrontalEegTrendState.higher => (Icons.center_focus_strong, '较为专注'),
-          null => (Icons.more_horiz, '正在积累专注趋势数据'),
+        final focusLevel = ready ? assessment?.focusLevel : null;
+        final (stateIcon, stateLabel) = switch (event?.status) {
+          FrontalEegTrendStatus.ready => switch (focusLevel) {
+            FrontalEegTrendState.lower => (Icons.center_focus_weak, '走神倾向'),
+            FrontalEegTrendState.nearBaseline => (
+              Icons.horizontal_rule,
+              '接近基线',
+            ),
+            FrontalEegTrendState.higher => (Icons.center_focus_strong, '专注'),
+            null when assessment == null => (Icons.show_chart, '仅提供趋势分'),
+            null => (Icons.more_horiz, '评估中'),
+          },
+          FrontalEegTrendStatus.calibrating => (Icons.tune, '校准中'),
+          FrontalEegTrendStatus.lowQuality when focus != null => (
+            Icons.show_chart,
+            '参考分',
+          ),
+          FrontalEegTrendStatus.lowQuality
+              when event!.baselineWindows < event.baselineTarget =>
+            (Icons.tune, '校准中'),
+          FrontalEegTrendStatus.lowQuality => (Icons.more_horiz, '评估暂缓'),
+          FrontalEegTrendStatus.missingData => (Icons.link_off, '数据不连续'),
+          null when monitor.stale => (Icons.schedule, '数据已过期'),
+          null when monitor.error != null => (Icons.error_outline, '监测异常'),
+          null when !monitor.supported => (Icons.info_outline, '暂不支持评估'),
+          null when !monitor.running => (Icons.schedule, '等待开始'),
+          null => (Icons.schedule, '等待数据'),
         };
         final status = switch (event?.status) {
           FrontalEegTrendStatus.calibrating =>
             '正在建立个人基线 · 已完成 ${event!.baselineWindows}/${event.baselineTarget} 个合格窗口',
-          FrontalEegTrendStatus.lowQuality when focus != null =>
-            '信号质量不足，当前分数仅供参考。',
-          FrontalEegTrendStatus.lowQuality => '信号质量不足，暂时无法判断。',
+          FrontalEegTrendStatus.lowQuality => null,
           FrontalEegTrendStatus.missingData => 'EEG 数据不连续。请检查设备连接，等待新数据。',
           FrontalEegTrendStatus.ready => '与本次采集的个人基线比较',
           _ when monitor.stale => '数据已过期。请检查设备连接，等待新数据。',
           _ => '正在等待 EEG 数据。',
         };
-        final selectedCount = monitor.selected.length;
-        final inputOrder = monitor.selected.toList()..sort();
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
@@ -292,7 +325,54 @@ class FrontalTrendPanel extends StatelessWidget {
                 style: Theme.of(context).textTheme.titleLarge,
               ),
             ),
-            if (monitor.simulated) const Text('模拟 EEG · 仅用于演示'),
+            const SizedBox(height: 8),
+            Semantics(
+              liveRegion: true,
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _statusChip(
+                    stateIcon,
+                    stateLabel,
+                    focusLevel == null
+                        ? scheme.surfaceContainerHighest
+                        : scheme.primaryContainer,
+                    focusLevel == null
+                        ? scheme.onSurfaceVariant
+                        : scheme.onPrimaryContainer,
+                  ),
+                  if (ready && assessment?.recovering == true)
+                    _statusChip(
+                      Icons.trending_up,
+                      '积极回升',
+                      scheme.secondaryContainer,
+                      scheme.onSecondaryContainer,
+                    ),
+                  if (ready && assessment?.fatigueTendency == true)
+                    _statusChip(
+                      Icons.battery_2_bar_outlined,
+                      '疲劳倾向',
+                      scheme.tertiaryContainer,
+                      scheme.onTertiaryContainer,
+                    ),
+                  if (event != null &&
+                      (lowQuality ||
+                          assessment?.frequentlyDisturbed == true ||
+                          event.qualityFailures?.isNotEmpty == true))
+                    IconButton(
+                      tooltip: '查看信号质量详情',
+                      icon: Icon(
+                        Icons.warning_amber_rounded,
+                        color: scheme.error,
+                      ),
+                      onPressed: () =>
+                          _showQualityDetails(context, monitor, event),
+                    ),
+                ],
+              ),
+            ),
             const SizedBox(height: 12),
             if (!monitor.supported)
               const Text('趋势监测需要均匀采样的 EEG 数据。')
@@ -362,91 +442,29 @@ class FrontalTrendPanel extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
-              Semantics(
-                liveRegion: true,
-                child: Row(
-                  children: [
-                    Icon(
-                      switch (event?.status) {
-                        FrontalEegTrendStatus.calibrating => Icons.tune,
-                        FrontalEegTrendStatus.lowQuality =>
-                          Icons.signal_cellular_connected_no_internet_0_bar,
-                        FrontalEegTrendStatus.missingData => Icons.link_off,
-                        FrontalEegTrendStatus.ready => Icons.show_chart,
-                        null => Icons.schedule,
-                      },
-                      size: 18,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(child: Text(status)),
-                  ],
+              if (status != null) ...[
+                const SizedBox(height: 8),
+                Semantics(
+                  liveRegion: true,
+                  child: Row(
+                    children: [
+                      Icon(
+                        ready ? Icons.show_chart : stateIcon,
+                        size: 18,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(status)),
+                    ],
+                  ),
                 ),
-              ),
+              ],
               if (event?.status == FrontalEegTrendStatus.calibrating)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   child: LinearProgressIndicator(
                     value: event!.baselineWindows / event.baselineTarget,
                     semanticsLabel: '个人基线校准进度',
-                  ),
-                ),
-              if (event?.status == FrontalEegTrendStatus.lowQuality) ...[
-                if (event!.baselineWindows < event.baselineTarget)
-                  Text('校准需要 $selectedCount 路信号都合格。'),
-                Text('本次有 ${event.validChannels}/$selectedCount 路信号合格。'),
-                if (event.qualityFailures == null)
-                  const Text('当前运行库未提供具体质检数据。'),
-                Text(monitor.simulated ? '正在等待合格的模拟信号。' : '可检查电极接触，并等待信号稳定。'),
-              ],
-              for (final failure in event?.qualityFailures ?? const [])
-                if (failure.channelIndex >= 0 &&
-                    failure.channelIndex < inputOrder.length)
-                  Text(
-                    '${monitor.channels[inputOrder[failure.channelIndex]].label} · ${_qualityDetail(failure)}',
-                  ),
-              if (ready && assessment == null) const Text('当前运行库仅提供原始趋势分。'),
-              if (assessment != null &&
-                  (ready || event?.status == FrontalEegTrendStatus.lowQuality))
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Semantics(
-                    liveRegion: true,
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        if (ready)
-                          _statusChip(
-                            focusIcon,
-                            focusLabel,
-                            scheme.primaryContainer,
-                            scheme.onPrimaryContainer,
-                          ),
-                        if (ready && assessment.recovering == true)
-                          _statusChip(
-                            Icons.trending_up,
-                            '正在回升',
-                            scheme.secondaryContainer,
-                            scheme.onSecondaryContainer,
-                          ),
-                        if (ready && assessment.fatigueTendency == true)
-                          _statusChip(
-                            Icons.battery_2_bar_outlined,
-                            '疲劳倾向',
-                            scheme.tertiaryContainer,
-                            scheme.onTertiaryContainer,
-                          ),
-                        if (assessment.frequentlyDisturbed)
-                          _statusChip(
-                            Icons.warning_amber_rounded,
-                            '近期信号频繁受扰',
-                            scheme.errorContainer,
-                            scheme.onErrorContainer,
-                          ),
-                      ],
-                    ),
                   ),
                 ),
               const SizedBox(height: 16),
@@ -466,6 +484,53 @@ class FrontalTrendPanel extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+
+  void _showQualityDetails(
+    BuildContext context,
+    FrontalTrendMonitor monitor,
+    FrontalEegTrendEvent event,
+  ) {
+    final inputOrder = monitor.selected.toList()..sort();
+    final selectedCount = inputOrder.length;
+    final failures = event.qualityFailures;
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('信号质量详情'),
+        scrollable: true,
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (event.status == FrontalEegTrendStatus.lowQuality)
+              Text(event.focus == null ? '信号质量不足，暂时无法判断。' : '信号质量不足，当前分数仅供参考。'),
+            if (event.assessment?.frequentlyDisturbed == true)
+              const Text('近期信号频繁受扰。'),
+            if (event.baselineWindows < event.baselineTarget)
+              Text('校准需要 $selectedCount 路信号都合格。'),
+            Text('本次有 ${event.validChannels}/$selectedCount 路信号合格。'),
+            if (failures == null &&
+                event.status == FrontalEegTrendStatus.lowQuality)
+              const Text('当前运行库未提供具体质检数据。'),
+            for (final failure
+                in failures ?? const <FrontalEegQualityFailure>[])
+              if (failure.channelIndex >= 0 &&
+                  failure.channelIndex < selectedCount)
+                Text(
+                  '${monitor.channels[inputOrder[failure.channelIndex]].label} · ${_qualityDetail(failure)}',
+                ),
+            const SizedBox(height: 8),
+            Text(monitor.simulated ? '模拟信号质量会随采集窗口变化。' : '可检查电极接触，并等待信号稳定。'),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
     );
   }
 

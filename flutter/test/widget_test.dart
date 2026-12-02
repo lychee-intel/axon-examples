@@ -81,6 +81,9 @@ void main() {
         int deviceCount() => devices.evaluate().length;
         await _pumpUntil(tester, () => deviceCount() == 2);
         expect(deviceCount(), 2);
+        for (final device in tester.widgetList<RadioListTile<String>>(devices)) {
+          expect((device.subtitle as Text).data, device.value);
+        }
         expect(tester.widget<FilledButton>(next).onPressed, isNull);
         expect(start, findsNothing);
         expect(
@@ -156,7 +159,7 @@ void main() {
 
         await tester.tap(find.text('趋势'));
         await tester.pump();
-        expect(find.text('模拟 EEG · 仅用于演示'), findsOneWidget);
+        expect(find.text('模拟 EEG · 仅用于演示'), findsNothing);
         for (final channel in selectedChannels) {
           final chip = find.widgetWithText(FilterChip, '$channel · 位置待确认');
           await tester.ensureVisible(chip);
