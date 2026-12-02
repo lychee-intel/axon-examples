@@ -18,4 +18,5 @@ public partial class MainWindow : Window
 
         Closing += (_, _) => _vm.Dispose();
     }
+
 }

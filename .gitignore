@@ -4,6 +4,8 @@
 *.iml
 .flutter-plugins*
 .packages
+/flutter/pubspec_overrides.yaml
+/vendor/
 
 # Python
 __pycache__/
@@ -13,6 +15,9 @@ __pycache__/
 # .NET
 bin/
 obj/
+
+# Rust
+target/
 
 # Misc
 .DS_Store

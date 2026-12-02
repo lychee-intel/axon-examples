@@ -3,7 +3,12 @@ using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Threading;
 using Axon;
-using Axon.Native;
+using Axon.Data;
+using Axon.Delivery;
+using Axon.Devices;
+using Axon.Diagnostics;
+using Axon.Processing;
+using Axon.Sessions;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using ScottPlot;
@@ -13,15 +18,20 @@ namespace LycheeMonitor;
 
 public partial class MainViewModel : ObservableObject, IDisposable
 {
-    private const string SimSerial = "lychee-sim";
+    private const string SimSerial = "010203";
 
     private readonly CommandLineArgs _args;
     private readonly Axon.Axon _axon;
     private readonly WaveformBuffer _buffer;
     private readonly ConcurrentQueue<DeviceEventArgs> _deviceEvents = new();
+    private readonly ConcurrentQueue<SampleBlock> _dataBlocks = new();
     private readonly Dictionary<string, string> _deviceMap = new();
     private readonly DispatcherTimer _timer;
-    private AxonSession? _session;
+    private Session? _session;
+    private StreamSubscription? _subscription;
+    private CancellationTokenSource? _dataReaderCancellation;
+    private Task? _dataReaderTask;
+    private Simulator? _simulator;
     private bool _disposed;
 
     // ── Dialog service (injected by View) ────────────────────────────────────
@@ -43,7 +53,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(StartCollectionCommand))]
     [NotifyCanExecuteChangedFor(nameof(StopCollectionCommand))]
+    [NotifyCanExecuteChangedFor(nameof(AddSimulatorCommand))]
     private bool _isCollecting;
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(AddSimulatorCommand))]
+    private bool _axonStarted;
 
     // ── Chart ────────────────────────────────────────────────────────────────
 
@@ -75,7 +90,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _buffer = new WaveformBuffer(args.WindowSeconds);
 
         Axon.Axon.LogInit(args.LogLevel);
-        _axon.SetDeviceCallback(ev => _deviceEvents.Enqueue(ev));
+        _axon.DeviceChanged += OnDeviceChanged;
         StartListener();
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
@@ -89,33 +104,53 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         try
         {
-            if (_args.Sim)
+            _axon.Start();
+            AxonStarted = true;
+
+            if (_args.Serial is { } serial)
             {
-                _axon.Start();
-                _axon.AddSimulator(SimSerial, numChannels: 3, sampleRateHz: 250.0);
-                StatusText = "Simulator ready, select lychee-sim to start";
+                AddDevice(serial, "Specified sensor");
+                StatusText = "Sensor specified, select to start";
             }
             else
             {
-                _axon.Start();
-                if (_args.Serial is { } serial)
-                {
-                    AddDevice(serial, "Specified sensor");
-                    StatusText = "Sensor specified, select to start";
-                }
-                else
-                {
-                    StatusText = "Listening on TCP:31200 / UDP:31300 / Multicast 239.0.0.6:31400";
-                }
+                StatusText = "Axon started · listening on TCP:31200 / UDP:31300 / Multicast 239.0.0.6:31400";
             }
         }
         catch (AxonException ex)
         {
+            AxonStarted = false;
             StatusText = $"Listener failed: {ex.Message}";
             _showDialog?.Invoke(ex.Message, "Lychee listener failed",
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
+
+    private void OnDeviceChanged(DeviceEventArgs deviceEvent) => _deviceEvents.Enqueue(deviceEvent);
+
+    // ── Simulator management ────────────────────────────────────────────────
+
+    [RelayCommand(CanExecute = nameof(CanAddSimulator))]
+    private void AddSimulator()
+    {
+        try
+        {
+            _simulator = _axon.AddSimulator(DeviceModel.LycheeBci100, SimSerial);
+            StatusText = $"Lychee BCI100 simulator added, select {SimSerial} to start";
+        }
+        catch (AxonException ex)
+        {
+            _showDialog?.Invoke(ex.Message, "Failed to add simulator",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            AddSimulatorCommand.NotifyCanExecuteChanged();
+        }
+    }
+
+    private bool CanAddSimulator()
+        => SimulatorControlState.CanAddSimulator(AxonStarted, _simulator is not null, IsCollecting);
 
     // ── Timer tick ───────────────────────────────────────────────────────────
 
@@ -128,18 +163,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
             else RemoveDevice(ev.Serial);
         }
 
-        // Drain data queue
-        if (_session is { } session)
+        // Drain blocks delivered by the session's async stream.
+        for (var i = 0; i < 64; i++)
         {
-            for (var i = 0; i < 64; i++)
-            {
-                if (!session.Data.TryRead(out var block)) break;
-                _buffer.Append(
-                    (int)block.NumChannels,
-                    (int)block.NumSamples,
-                    block.SampleRateHz,
-                    block.Data);
-            }
+            if (!_dataBlocks.TryDequeue(out var block)) break;
+            _buffer.Append(
+                block.ChannelCount,
+                block.FrameCount,
+                block.SampleRateHz,
+                block.Samples.ToArray());
         }
 
         if (RenderChart())
@@ -196,46 +228,69 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         try
         {
-            var info = _axon.DeviceInfo(serial);
-            var session = _axon.NewSession(serial);
-
-            if (!_args.NoFilter)
+            var device = _axon.Devices().Single(device => device.Serial == serial);
+            var stream = CollectionSessionStartup.SelectUniformEeg(device.Streams);
+            var session = device.OpenSession();
+            StreamSubscription subscription;
+            try
             {
-                // Same default as the native debugger: a single IIR band-pass
-                // section at 0.4–70 Hz. The FFI requires an explicit Q (0 is
-                // rejected), so pass the value the native side auto-derives:
-                // q = f0 / bandwidth.
-                const double bpLow = 0.4, bpHigh = 70.0;
-                var bpQ = Math.Sqrt(bpLow * bpHigh) / (bpHigh - bpLow);
-                session.AddFilter(new FilterStageConfig(
-                    FilterType: AxonFilterType.Iir,
-                    Kind: AxonFilterKind.BandPass,
-                    CutoffHz: bpLow,
-                    Cutoff2Hz: bpHigh,
-                    Order: 1,
-                    Q: bpQ,
-                    SampleRateHz: info.SampleRateHz));
+                var pipeline = CollectionSessionStartup.CreateConfigured(
+                    () => session.GetStream(stream.Id).CreatePipeline(),
+                    pipeline =>
+                    {
+                        var filters = new List<FilterStageConfig>();
+                        if (_args.NoFilter) return;
 
-                if (_args.Notch)
-                    session.AddFilter(new FilterStageConfig(
-                        FilterType: AxonFilterType.Iir,
-                        Kind: AxonFilterKind.Notch,
-                        CutoffHz: 50.0,
-                        Cutoff2Hz: 0.0,
-                        Order: 4,
-                        Q: 30.0,
-                        SampleRateHz: info.SampleRateHz));
+                        // Same default as the native debugger: a single IIR band-pass
+                        // section at 0.4–70 Hz. Use the same Q as the native debugger:
+                        // q = f0 / bandwidth.
+                        const double bpLow = 0.4, bpHigh = 70.0;
+                        var bpQ = Math.Sqrt(bpLow * bpHigh) / (bpHigh - bpLow);
+                        filters.Add(new FilterStageConfig(
+                            FilterType: FilterType.Iir,
+                            Kind: FilterKind.BandPass,
+                            CutoffHz: bpLow,
+                            Cutoff2Hz: bpHigh,
+                            Order: 1,
+                            Q: bpQ));
+
+                        if (_args.Notch)
+                            filters.Add(new FilterStageConfig(
+                                FilterType: FilterType.Iir,
+                                Kind: FilterKind.Notch,
+                                CutoffHz: 50.0,
+                                Cutoff2Hz: 0.0,
+                                Order: 4,
+                                Q: 30.0));
+
+                        pipeline.SetFilters(filters);
+                    });
+                subscription = pipeline.Subscribe(new SubscriptionOptions { Delivery = DeliveryKinds.Data });
+            }
+            catch
+            {
+                session.Dispose();
+                throw;
             }
 
             _session = session;
+            _subscription = subscription;
+            _dataBlocks.Clear();
+            _dataReaderCancellation = new CancellationTokenSource();
+            _dataReaderTask = ReadSessionDataAsync(subscription, _dataReaderCancellation.Token);
             _buffer.Clear();
             IsCollecting = true;
             StatusText = _args.NoFilter
-                ? $"Collecting {serial} · {info.NumChannels} ch · {info.SampleRateHz:F0} Hz · unfiltered"
-                : $"Collecting {serial} · {info.NumChannels} ch · {info.SampleRateHz:F0} Hz · BP 0.4–70 Hz"
+                ? $"Collecting {serial} · {stream.ChannelCount} ch · {stream.SampleRateHz:F0} Hz · unfiltered"
+                : $"Collecting {serial} · {stream.ChannelCount} ch · {stream.SampleRateHz:F0} Hz · BP 0.4–70 Hz"
                   + (_args.Notch ? " + notch 50 Hz" : "");
         }
         catch (AxonException ex)
+        {
+            _showDialog?.Invoke(ex.Message, "Failed to start collection",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        catch (InvalidOperationException ex)
         {
             _showDialog?.Invoke(ex.Message, "Failed to start collection",
                 MessageBoxButton.OK, MessageBoxImage.Error);
@@ -244,18 +299,44 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private bool CanStartCollection() => !IsCollecting && SelectedDevice is not null;
 
+    private async Task ReadSessionDataAsync(StreamSubscription subscription, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var reader = subscription.CreateDataReader();
+            await foreach (var block in reader.ReadAllAsync(cancellationToken)
+                .ConfigureAwait(false))
+                _dataBlocks.Enqueue(block);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Collection stopped while the stream was waiting for its next block.
+        }
+    }
+
+    private void StopSessionData()
+    {
+        _dataReaderCancellation?.Cancel();
+        try { _subscription?.Dispose(); }
+        catch { /* best-effort */ }
+        _subscription = null;
+        try { _session?.Dispose(); }
+        catch { /* best-effort */ }
+        try { _dataReaderTask?.GetAwaiter().GetResult(); }
+        catch { /* best-effort */ }
+        _dataReaderCancellation?.Dispose();
+        _dataReaderCancellation = null;
+        _dataReaderTask = null;
+        _session = null;
+        _dataBlocks.Clear();
+    }
+
     // ── Stop collection ──────────────────────────────────────────────────────
 
     [RelayCommand(CanExecute = nameof(CanStopCollection))]
     private void StopCollection()
     {
-        try
-        {
-            _session?.Dispose();
-        }
-        catch { /* best-effort */ }
-
-        _session = null;
+        StopSessionData();
         _buffer.Clear();
         IsCollecting = false;
         StatusText = SelectedDevice is not null
@@ -441,12 +522,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (_disposed) return;
         _disposed = true;
         _timer.Stop();
+        _axon.DeviceChanged -= OnDeviceChanged;
+
+        StopSessionData();
 
         try
         {
-            _session?.Dispose();
-            _axon.Dispose();
+            if (_simulator is { } simulator)
+                simulator.Stop();
         }
+        catch { /* best-effort */ }
+
+        try { _axon.Dispose(); }
         catch { /* best-effort */ }
     }
 }

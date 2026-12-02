@@ -1,6 +1,7 @@
 import 'package:axon_dart/axon.dart';
 import 'package:flutter/material.dart';
 
+/// 显示 binding 滤波器 enum 的本地化文案。
 extension FilterKindX on FilterKind {
   String get label => switch (this) {
         FilterKind.lowPass => 'Low-Pass',

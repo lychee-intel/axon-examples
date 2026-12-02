@@ -2,7 +2,6 @@
 """Lychee EEG desktop monitor with device selection and scrolling waveforms."""
 
 import argparse
-import ctypes
 import math
 import sys
 import tkinter as tk
@@ -10,40 +9,42 @@ from collections import deque
 from queue import Empty, Queue
 from tkinter import messagebox, ttk
 
-from axon import Axon, AxonError, AxonFilterStageConfig, SampleBlock
-from axon._types import (
-    AXON_LOG_DEBUG,
-    AXON_LOG_ERROR,
-    AXON_LOG_INFO,
-    AXON_LOG_OFF,
-    AXON_LOG_TRACE,
-    AXON_LOG_WARN,
-    AxonLogConfig,
+from axon import (
+    Axon,
+    AxonError,
+    AxonFilterStageConfig,
+    FilterKind,
+    FilterType,
+    LogLevel,
+    DeviceModel,
+    DeliveryKinds,
+    SampleBlock,
 )
 
-SIM_SERIAL = "lychee-sim"
+SIM_SERIAL = "0A1B2C"
+# ABI model 0 is BCI100, named LYCHEE_PFC in the published 0.10.0 wheel.
+SIM_MODEL = DeviceModel(0)
 LOG_LEVELS = {
-    "off": AXON_LOG_OFF,
-    "error": AXON_LOG_ERROR,
-    "warn": AXON_LOG_WARN,
-    "info": AXON_LOG_INFO,
-    "debug": AXON_LOG_DEBUG,
-    "trace": AXON_LOG_TRACE,
+    "none": LogLevel.NONE,
+    "critical": LogLevel.CRITICAL,
+    "error": LogLevel.ERROR,
+    "warning": LogLevel.WARNING,
+    "information": LogLevel.INFORMATION,
+    "debug": LogLevel.DEBUG,
+    "trace": LogLevel.TRACE,
 }
 
 
-def init_log(lib, level_name):
-    level = LOG_LEVELS[level_name]
-    if level == AXON_LOG_OFF:
-        return
-    config = AxonLogConfig()
-    config.level = level
-    config.log_path = None
-    lib.axon_log_init(ctypes.byref(config))
+def init_log(axon, level_name):
+    axon.log_init(LOG_LEVELS[level_name])
+
+
+def can_add_simulator(axon_started, simulator_added, collecting):
+    return axon_started and not simulator_added and not collecting
 
 
 class WaveformBuffer:
-    """Keeps a fixed-duration, channel-major window of EEG samples."""
+    """Keeps a fixed-duration window of interleaved EEG samples."""
 
     def __init__(self, window_seconds=5.0):
         self.window_seconds = window_seconds
@@ -55,6 +56,11 @@ class WaveformBuffer:
         self._channels = []
 
     def append(self, block: SampleBlock):
+        # This canvas maps samples to a uniform time grid. Irregular blocks carry
+        # explicit offsets and cannot be plotted correctly with sample_rate_hz.
+        if block.sample_offsets_us is not None:
+            self.clear()
+            return
         if block.num_channels <= 0 or block.num_samples <= 0:
             return
         if len(self._channels) != block.num_channels or self.sample_rate_hz != block.sample_rate_hz:
@@ -63,8 +69,9 @@ class WaveformBuffer:
 
         capacity = max(1, math.ceil(self.window_seconds * self.sample_rate_hz))
         for channel, samples in enumerate(self._channels):
-            offset = channel * block.num_samples
-            samples.extend(block.data[offset:offset + block.num_samples])
+            samples.extend(
+                block.data[channel::block.num_channels][:block.num_samples]
+            )
             while len(samples) > capacity:
                 samples.popleft()
 
@@ -85,6 +92,10 @@ class LycheeMonitor:
         self.args = args
         self.axon = Axon()
         self.session = None
+        self.pipeline = None
+        self.subscription = None
+        self._axon_started = False
+        self._simulator = None
         self.device_events = Queue()
         self.devices = {}
         self.buffer = WaveformBuffer(args.window)
@@ -92,7 +103,7 @@ class LycheeMonitor:
         self.status = tk.StringVar(value="正在启动 Lychee 监听…")
 
         self._build_ui()
-        init_log(self.axon._lib, args.log_level)
+        init_log(self.axon, args.log_level)
         self.axon.set_device_callback(self._on_device_event)
         self._start_listener()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -111,8 +122,16 @@ class LycheeMonitor:
             controls, textvariable=self.selected_device, state="readonly", width=42
         )
         self.device_picker.pack(side=tk.LEFT, padx=(0, 8))
+        self.simulator_button = ttk.Button(
+            controls, text="添加模拟器", command=self.add_simulator
+        )
+        self.simulator_button.pack(side=tk.LEFT, padx=(0, 8))
         self.start_button = ttk.Button(controls, text="开始采集", command=self.start_session)
         self.start_button.pack(side=tk.LEFT)
+        self.stop_button = ttk.Button(
+            controls, text="停止采集", command=self.stop_session, state=tk.DISABLED
+        )
+        self.stop_button.pack(side=tk.LEFT, padx=(8, 0))
         ttk.Label(controls, textvariable=self.status).pack(side=tk.RIGHT)
 
         self.canvas = tk.Canvas(
@@ -127,22 +146,26 @@ class LycheeMonitor:
 
     def _start_listener(self):
         try:
-            if self.args.sim:
-                self.axon.add_simulator(SIM_SERIAL, channels=3, sample_rate_hz=250.0)
-                self.axon.start()
-                self.status.set("模拟器已就绪，选择 lychee-sim 开始采集")
-            else:
-                self.axon.start()
-                if self.args.serial:
-                    self._add_device(self.args.serial, "指定的传感器")
-                    self.status.set("已指定传感器，选择后开始采集")
-                else:
-                    self.status.set("正在监听 TCP:31200 / UDP:31300 / 组播 239.0.0.6:31400")
+            self.axon.start()
+            self._axon_started = True
+            self.status.set("正在监听 TCP:31200 / UDP:31300 / 组播 239.0.0.6:31400")
         except AxonError as error:
             self.status.set(f"监听启动失败：{error}")
             messagebox.showerror("Lychee 监听失败", str(error), parent=self.root)
 
-    def _on_device_event(self, serial, name, _model, _channels, _sample_rate, connected):
+    def add_simulator(self):
+        if not can_add_simulator(self._axon_started, self._simulator is not None, self.session is not None):
+            return
+        try:
+            self._simulator = self.axon.start_simulator(
+                SIM_MODEL, SIM_SERIAL
+            )
+            self.simulator_button.configure(state="disabled")
+            self.status.set("模拟器已添加，正在等待设备出现在列表中…")
+        except AxonError as error:
+            messagebox.showerror("模拟器添加失败", str(error), parent=self.root)
+
+    def _on_device_event(self, serial, name, _model, connected):
         # Called from a Rust worker thread: transfer work to the Tk thread only.
         self.device_events.put((serial, name, connected))
 
@@ -157,10 +180,10 @@ class LycheeMonitor:
         except Empty:
             pass
 
-        if self.session:
+        if self.subscription:
             try:
                 for _ in range(64):
-                    self.buffer.append(self.session.data_queue.get_nowait())
+                    self.buffer.append(self.subscription.data_queue.get_nowait())
             except Empty:
                 pass
         self.root.after(self.POLL_MS, self._poll)
@@ -192,33 +215,81 @@ class LycheeMonitor:
         if not serial:
             messagebox.showinfo("请选择传感器", "请先从列表中选择一个已发现的 Lychee 传感器。", parent=self.root)
             return
+        session = pipeline = subscription = None
         try:
-            info = self.axon.device_info(serial)
+            eeg_stream = next(
+                (stream for stream in self.axon.device_streams(serial)
+                 if stream.id == "eeg" and stream.kind == 0),
+                None,
+            )
+            if eeg_stream is None:
+                raise AxonError(-1, "设备没有可采集的 EEG 流")
+            if eeg_stream.sampling_mode != 0:
+                raise AxonError(-1, "实时波形监测只支持均匀采样的 EEG 流")
+
             session = self.axon.new_session(serial)
+            pipeline = session.create_pipeline(eeg_stream.id)
             if not self.args.no_filter:
                 # Same default as the native debugger: one IIR band-pass section
-                # at 0.4–70 Hz. Q must be passed explicitly (the FFI rejects 0)
-                # and is derived exactly like the native side: q = f0 / bandwidth.
+                # at 0.4–70 Hz. Pass Q explicitly to match the native debugger;
+                # q = f0 / bandwidth for a Butterworth-style band-pass section.
                 bp_low, bp_high = 0.4, 70.0
                 bp_q = math.sqrt(bp_low * bp_high) / (bp_high - bp_low)
-                session.add_filter(AxonFilterStageConfig(
-                    filter_type=1, kind=2, cutoff_hz=bp_low, cutoff2_hz=bp_high,
-                    sample_rate_hz=info.sample_rate_hz, order=1, q=bp_q,
+                pipeline.add_filter(AxonFilterStageConfig(
+                    filter_type=FilterType.IIR, kind=FilterKind.BAND_PASS,
+                    cutoff_hz=bp_low, cutoff2_hz=bp_high,
+                    order=1, q=bp_q,
                 ))
             if self.args.notch:
-                session.add_filter(AxonFilterStageConfig(
-                    filter_type=1, kind=4, cutoff_hz=50.0,
-                    sample_rate_hz=info.sample_rate_hz, order=4, q=30.0,
+                pipeline.add_filter(AxonFilterStageConfig(
+                    filter_type=FilterType.IIR, kind=FilterKind.NOTCH, cutoff_hz=50.0,
+                    order=4, q=30.0,
                 ))
-        except AxonError as error:
+            subscription = pipeline.subscribe(delivery_mask=DeliveryKinds.DATA)
+        except Exception as error:
+            for resource in (subscription, pipeline, session):
+                if resource is not None:
+                    resource.dispose()
             messagebox.showerror("无法开始采集", str(error), parent=self.root)
             return
 
         self.session = session
+        self.pipeline = pipeline
+        self.subscription = subscription
         self.buffer.clear()
         self.device_picker.configure(state="disabled")
         self.start_button.configure(state="disabled")
-        self.status.set(f"正在采集 {serial} · {info.num_channels} 通道 · {info.sample_rate_hz:.0f} Hz")
+        self.stop_button.configure(state="normal")
+        self.simulator_button.configure(state="disabled")
+        self.status.set(
+            f"正在采集 {serial} · {eeg_stream.num_channels} 通道 · "
+            f"{eeg_stream.sample_rate_hz:.0f} Hz"
+        )
+
+    def stop_session(self):
+        session = self.session
+        if session is None:
+            return
+        try:
+            try:
+                self.subscription.dispose()
+            finally:
+                try:
+                    self.pipeline.dispose()
+                finally:
+                    session.dispose()
+        finally:
+            self.session = None
+            self.pipeline = None
+            self.subscription = None
+            self.buffer.clear()
+            self.device_picker.configure(state="readonly")
+            self.start_button.configure(state="normal")
+            self.stop_button.configure(state="disabled")
+            self.simulator_button.configure(
+                state="disabled" if self._simulator is not None else "normal"
+            )
+            self.status.set("采集已停止，可重新开始")
 
     def _draw(self):
         canvas = self.canvas
@@ -260,26 +331,28 @@ class LycheeMonitor:
 
     def close(self):
         try:
-            if self.session:
-                self.session.dispose()
+            self.stop_session()
+            if self._simulator is not None:
+                self._simulator.stop()
             self.axon.dispose()
         finally:
             self.root.destroy()
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Lychee EEG 实时波形监测器")
-    parser.add_argument("--sim", action="store_true", help="使用内置模拟器")
-    parser.add_argument("--serial", metavar="HEX", help="直接添加已知设备 serial")
     parser.add_argument("--window", type=float, default=10.0, help="波形显示时窗（秒）")
     parser.add_argument("--no-filter", action="store_true", help="禁用 0.4–70 Hz 带通滤波")
     parser.add_argument("--notch", action="store_true", help="叠加 50 Hz 陷波（Q=30，接硬件时使用）")
-    parser.add_argument("--log-level", choices=LOG_LEVELS, default="off", help="Rust 日志级别")
-    args = parser.parse_args()
-    if args.sim and args.serial:
-        parser.error("--sim 和 --serial 不能同时使用")
+    parser.add_argument("--log-level", choices=LOG_LEVELS, default="none", help="最低原生日志严重等级")
+    args = parser.parse_args(argv)
     if args.window <= 0:
         parser.error("--window 必须大于 0")
+    return args
+
+
+def main():
+    args = parse_args()
 
     root = tk.Tk()
     LycheeMonitor(root, args)

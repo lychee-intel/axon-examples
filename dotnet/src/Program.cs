@@ -1,15 +1,15 @@
 using System.Windows;
-using Axon.Native;
+using Axon;
+using Axon.Diagnostics;
 
 namespace LycheeMonitor;
 
 public sealed record CommandLineArgs(
-    bool Sim,
     string? Serial,
     double WindowSeconds,
     bool NoFilter,
     bool Notch,
-    uint LogLevel);
+    LogLevel LogLevel);
 
 internal static class Program
 {
@@ -27,20 +27,16 @@ internal static class Program
 
     private static CommandLineArgs? ParseArgs(string[] args)
     {
-        var sim = false;
         string? serial = null;
         var window = 10.0;
         var noFilter = false;
         var notch = false;
-        var logLevel = "off";
+        var logLevel = "none";
 
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
-                case "--sim":
-                    sim = true;
-                    break;
                 case "--serial":
                     if (i + 1 >= args.Length) return Error("--serial requires a HEX argument");
                     serial = args[++i];
@@ -68,24 +64,22 @@ internal static class Program
             }
         }
 
-        if (sim && serial is not null)
-            return Error("--sim and --serial cannot be used together");
-
         var level = logLevel switch
         {
-            "off" => AxonLogLevel.Off,
-            "error" => AxonLogLevel.Error,
-            "warn" => AxonLogLevel.Warn,
-            "info" => AxonLogLevel.Info,
-            "debug" => AxonLogLevel.Debug,
-            "trace" => AxonLogLevel.Trace,
-            _ => (uint?)null,
+            "none" => LogLevel.None,
+            "critical" => LogLevel.Critical,
+            "error" => LogLevel.Error,
+            "warning" => LogLevel.Warning,
+            "information" => LogLevel.Information,
+            "debug" => LogLevel.Debug,
+            "trace" => LogLevel.Trace,
+            _ => (LogLevel?)null,
         };
 
         if (level is null)
-            return Error($"Invalid log level: {logLevel} (valid: off, error, warn, info, debug, trace)");
+            return Error($"Invalid log level: {logLevel} (valid: trace, debug, information, warning, error, critical, none)");
 
-        return new CommandLineArgs(sim, serial, window, noFilter, notch, level.Value);
+        return new CommandLineArgs(serial, window, noFilter, notch, level.Value);
     }
 
     private static CommandLineArgs? Error(string message)
@@ -104,12 +98,11 @@ internal static class Program
             Lychee EEG real-time waveform monitor
 
             Options:
-              --sim                 Use built-in simulator (no hardware needed)
               --serial HEX          Connect to a device by its hex serial
               --window SECONDS      Waveform display window (default 10.0)
               --no-filter           Disable the 0.4–70 Hz bandpass filter
               --notch               Add a 50 Hz notch (Q=30) for real hardware
-              --log-level LEVEL     Rust log level (off|error|warn|info|debug|trace)
+              --log-level LEVEL     Minimum log severity (trace|debug|information|warning|error|critical|none)
               -h, --help            Show this help message
             """);
     }

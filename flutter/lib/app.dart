@@ -5,6 +5,9 @@ import 'package:axon_dart/axon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'attention_score.dart';
+import 'ble_provisioning.dart';
+import 'device_stream_config.dart';
 import 'frontal_trends.dart';
 import 'spectrum_canvas.dart';
 import 'signal_canvas.dart';
@@ -47,7 +50,9 @@ class AxonDemoApp extends StatelessWidget {
 
 /// 主屏幕：设备选择、采集控制与实时 EEG 显示。
 class AxonDemoScreen extends StatefulWidget {
-  const AxonDemoScreen({super.key});
+  const AxonDemoScreen({super.key, this.createAxon = Axon.new});
+
+  final Axon Function() createAxon;
 
   @override
   State<AxonDemoScreen> createState() => _AxonDemoScreenState();
@@ -57,7 +62,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   Axon? _axon;
   StreamSubscription<List<DeviceInfo>>? _deviceWatch;
   List<DeviceInfo> _devices = const [];
-  final _simulators = <String, DeviceModel>{};
+  final _simulators = <String, String>{};
   int _nextSimulatorId = 0xf00000;
   String? _discoveryError;
   String? _selectedSerial;
@@ -65,6 +70,10 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   AxonSession? _session;
   AxonSubscription? _subscription;
   StreamSubscription<SampleBlock>? _firstFrame;
+  StreamSubscription<SessionDiagnostic>? _diagnosticSub;
+  AxonProcessingPipeline? _attentionPipeline;
+  StreamSubscription<AttentionScoreEvent>? _attentionSub;
+  final _attention = AttentionScoreHistory();
   bool _receivedData = false;
   bool _hasStopped = false;
   double? _sampleRateHz;
@@ -73,7 +82,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   List<String> _channelLabels = const [];
   List<String> _channelUnits = const [];
   int _channel = 0;
-  int _viewMode = 0; // 0=波形 1=频谱 2=信号 3=趋势
+  int _viewMode = 0; // 0=波形 1=频谱 2=信号 3=趋势 4=注意力分数
   /// Dart 侧维护的滤波器链（每次 start 时重建 native pipeline）。
   // 串联高通和低通，分别设置带通的两个截止频率。
   final List<FilterEntry> _filters = [
@@ -96,7 +105,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   void initState() {
     super.initState();
     try {
-      final axon = _axon = Axon();
+      final axon = _axon = widget.createAxon();
       axon.start();
       _deviceWatch = axon.watchDevices().listen(
         _updateDevices,
@@ -114,7 +123,10 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
     final disconnected =
         _selectedSerial != null &&
         !devices.any((device) => device.serial == _selectedSerial);
-    if (disconnected && _running) _stop();
+    if (disconnected) {
+      if (_running) _stop();
+      _attention.reset();
+    }
     setState(() {
       _devices = devices;
       _discoveryError = null;
@@ -211,31 +223,31 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
     });
   }
 
-  static const _simulatorNames = {
-    DeviceModel.lycheeBcs100: 'BCS100',
-    DeviceModel.custom: '自定义 EEG',
-  };
+  static const _simulatorChoices = [
+    (name: 'BCS100', model: DeviceModel.lycheeBcs100, channels: 1),
+    (name: '自定义 EEG', model: DeviceModel.custom, channels: 19),
+    (name: 'Lychee BCI100', model: DeviceModel.lycheeBci100, channels: 3),
+    (name: 'EEG 分数模拟器', model: DeviceModel.custom, channels: 3),
+  ];
 
   Future<void> _addSimulator() async {
     final axon = _axon;
     if (axon == null) return;
-    final model = await showDialog<DeviceModel>(
+    final choice = await showDialog<int>(
       context: context,
       builder: (context) => SimpleDialog(
         title: const Text('选择模拟器'),
         children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, DeviceModel.lycheeBcs100),
-            child: const Text('BCS100（1 通道）'),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, DeviceModel.custom),
-            child: const Text('自定义 EEG（19 通道）'),
-          ),
+          for (final (index, option) in _simulatorChoices.indexed)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, index),
+              child: Text('${option.name}（${option.channels} 通道）'),
+            ),
         ],
       ),
     );
-    if (!mounted || model == null) return;
+    if (!mounted || choice == null) return;
+    final (:name, :model, :channels) = _simulatorChoices[choice];
     try {
       String serial;
       do {
@@ -250,28 +262,32 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
         model: model,
         serial: serial,
         customOptions: model == DeviceModel.custom
-            ? CustomSimulatorOptions(eegChannels: 19)
+            ? CustomSimulatorOptions(eegChannels: channels)
             : null,
       );
-      _simulators[simulator.serial] = model;
+      _simulators[simulator.serial] = name;
       setState(() => _deviceMessage = null);
     } catch (error) {
       setState(() => _deviceMessage = '添加模拟器失败。请重试。\n$error');
     }
   }
 
-  DeviceStreamInfo? _eegStream(String serial) => _axon!
-      .deviceStreams(serial)
-      .where(
-        (stream) =>
-            stream.kind == StreamKind.eeg &&
-            stream.availability == StreamAvailability.active,
-      )
-      .firstOrNull;
+  DeviceStreamInfo? _eegStream(String serial) {
+    final activeStreams = _axon!
+        .deviceStreams(serial)
+        .where((stream) => stream.availability == StreamAvailability.active)
+        .toList();
+    try {
+      return selectDemoStream(activeStreams);
+    } on StateError {
+      return null;
+    } on UnsupportedError {
+      return null;
+    }
+  }
 
   String _deviceName(DeviceInfo device) {
-    final model = _simulators[device.serial];
-    return _simulatorNames[model] ??
+    return _simulators[device.serial] ??
         (device.name.isEmpty ? 'EEG 设备' : device.name);
   }
 
@@ -337,6 +353,14 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
               }
             },
           );
+      _diagnosticSub = subscription.diagnostics.listen(
+        (event) => debugPrint(
+          'axon ${event.stage}: ${event.kind} ${event.diagnostic}',
+        ),
+        onError: (Object error) => debugPrint('axon diagnostics: $error'),
+      );
+      _attention.begin();
+      _startAttention(session, eeg.id);
       setState(() {
         _session = session;
         _subscription = subscription;
@@ -359,11 +383,43 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
     }
   }
 
+  void _startAttention(AxonSession deviceSession, String streamId) {
+    try {
+      // The score uses every EEG channel on its own unfiltered branch.
+      final pipeline = deviceSession.createPipeline(streamId);
+      _attentionPipeline = pipeline;
+      final subscription = pipeline.subscribe(
+        deliveryKinds: {DeliveryKind.attentionScore},
+      );
+      _attentionSub = subscription.attentionScoreStream.listen(
+        _attention.add,
+        onError: (Object error, StackTrace stack) {
+          _closeAttention();
+          _attention.fail('$error');
+        },
+      );
+      subscription.configureAttentionScore();
+    } catch (error) {
+      _closeAttention();
+      _attention.fail('$error');
+    }
+  }
+
+  void _closeAttention() {
+    _attentionSub?.cancel();
+    _attentionSub = null;
+    _attentionPipeline?.dispose();
+    _attentionPipeline = null;
+  }
+
   void _stop() {
     final session = _session;
     final trendMonitor = _trendMonitor;
     _firstFrame?.cancel();
     _firstFrame = null;
+    _diagnosticSub?.cancel();
+    _diagnosticSub = null;
+    _attention.stop();
     setState(() {
       _session = null;
       _subscription = null;
@@ -378,7 +434,11 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
     });
     try {
       try {
-        trendMonitor?.dispose();
+        try {
+          _closeAttention();
+        } finally {
+          trendMonitor?.dispose();
+        }
       } finally {
         session?.dispose();
       }
@@ -433,8 +493,14 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
     _bleCapture?.dispose();
     _deviceWatch?.cancel();
     _firstFrame?.cancel();
+    _diagnosticSub?.cancel();
     try {
-      _trendMonitor?.dispose();
+      try {
+        _closeAttention();
+      } finally {
+        _attention.dispose();
+        _trendMonitor?.dispose();
+      }
     } finally {
       _axon?.dispose();
     }
@@ -456,6 +522,18 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
               )
             : null,
         actions: [
+          if (Platform.isWindows && !_acquisitionStep)
+            IconButton(
+              onPressed: _scanningBle || _bleCapture != null
+                  ? null
+                  : () => showDialog<void>(
+                      context: context,
+                      barrierDismissible: false,
+                      builder: (_) => const BleProvisioningDialog(),
+                    ),
+              icon: const Icon(Icons.bluetooth_searching),
+              tooltip: '蓝牙配网',
+            ),
           if (_acquisitionStep)
             IconButton(
               onPressed: _openFilterSheet,
@@ -516,10 +594,13 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
                       )
                     : RadioGroup<String>(
                         groupValue: _selectedSerial,
-                        onChanged: (serial) => setState(() {
-                          _selectedSerial = serial;
-                          _deviceMessage = null;
-                        }),
+                        onChanged: (serial) {
+                          if (serial != _selectedSerial) _attention.reset();
+                          setState(() {
+                            _selectedSerial = serial;
+                            _deviceMessage = null;
+                          });
+                        },
                         child: Column(
                           children: [
                             for (final (index, device) in _devices.indexed) ...[
@@ -701,6 +782,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
                     '频谱',
                     '信号',
                     '趋势',
+                    '注意力分数',
                   ].indexed)
                     ChoiceChip(
                       label: Text(name),
@@ -740,7 +822,9 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
                 side: BorderSide(color: scheme.outlineVariant),
               ),
               clipBehavior: Clip.antiAlias,
-              child: !_running
+              child: _viewMode == 4
+                  ? AttentionScoreView(history: _attention)
+                  : !_running
                   ? Center(
                       child: Padding(
                         padding: const EdgeInsets.all(20),
