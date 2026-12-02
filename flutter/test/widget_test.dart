@@ -193,8 +193,6 @@ void main() {
               rendered.add(event.timestampUs)) {
             _expectRenderedTrends(event);
             if (channelCount == 19) {
-              expect(event.focus?.state, FrontalEegTrendState.nearBaseline);
-              expect(event.fatigue?.state, FrontalEegTrendState.nearBaseline);
               final timestamp = DateTime.fromMicrosecondsSinceEpoch(
                 event.timestampUs,
                 isUtc: true,
@@ -238,6 +236,13 @@ void main() {
           expect(event.validChannels, selectedChannels.length);
           expect(event.baselineWindows, event.baselineTarget);
           expect(rendered, contains(event.timestampUs));
+        }
+        if (channelCount == 19) {
+          final focusScores = lastWindows.map((event) => event.focus!.score);
+          expect(
+            focusScores.any((score) => (score - focusScores.first).abs() > 0.1),
+            isTrue,
+          );
         }
         for (final key in ['focusTrendChart', 'fatigueTrendChart']) {
           final chart = find.byKey(ValueKey(key));
