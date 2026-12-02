@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+
 import 'package:axon_dart/axon.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,11 +17,21 @@ class AxonDemoApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF326B5D),
+      surface: const Color(0xFFFFFDF8),
+      onSurface: const Color(0xFF20312C),
+    );
     return MaterialApp(
       title: 'Axon EEG Demo',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blueGrey),
+        colorScheme: scheme,
+        scaffoldBackgroundColor: const Color(0xFFF6F5EF),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Color(0xFFF6F5EF),
+          surfaceTintColor: Colors.transparent,
+        ),
         fontFamilyFallback: const [
           'Microsoft YaHei UI',
           'PingFang SC',
@@ -53,6 +64,11 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   bool _acquisitionStep = false;
   AxonSession? _session;
   AxonSubscription? _subscription;
+  StreamSubscription<SampleBlock>? _firstFrame;
+  bool _receivedData = false;
+  bool _hasStopped = false;
+  double? _sampleRateHz;
+  String? _acquisitionError;
   FrontalTrendMonitor? _trendMonitor;
   List<String> _channelLabels = const [];
   List<String> _channelUnits = const [];
@@ -71,6 +87,10 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   Timer? _blePoll;
   bool _scanningBle = false;
   String? _bleMessage;
+  String? _deviceMessage;
+
+  bool get _supportsBle =>
+      Platform.isWindows || Platform.isLinux || Platform.isAndroid;
 
   @override
   void initState() {
@@ -94,14 +114,12 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
     final disconnected =
         _selectedSerial != null &&
         !devices.any((device) => device.serial == _selectedSerial);
-    if (disconnected && _acquisitionStep) {
-      if (_running) _stop();
-      _showMessage('采集设备已断开');
-    }
+    if (disconnected && _running) _stop();
     setState(() {
       _devices = devices;
       _discoveryError = null;
       if (disconnected) {
+        _deviceMessage = '所选设备已断开。请重新连接或选择其他设备。';
         _selectedSerial = null;
         _acquisitionStep = false;
       }
@@ -114,6 +132,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
     setState(() {
       _scanningBle = true;
       _bleMessage = '正在扫描附近的蓝牙设备…';
+      _deviceMessage = null;
     });
     try {
       if (Platform.isAndroid) {
@@ -128,7 +147,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
       final devices = await LycheeBleProvisioning.scan();
       if (!mounted) return;
       if (devices.isEmpty) {
-        setState(() => _bleMessage = '未发现正在广播的蓝牙设备');
+        setState(() => _bleMessage = '未发现蓝牙设备。请确认设备已开启，再重新扫描。');
         return;
       }
       setState(() => _bleMessage = null);
@@ -153,7 +172,9 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
       );
       _refreshBleStatus();
     } catch (error) {
-      if (mounted) setState(() => _bleMessage = '蓝牙操作失败：$error');
+      if (mounted) {
+        setState(() => _bleMessage = '蓝牙操作失败。请检查蓝牙后重试。\n$error');
+      }
     } finally {
       if (mounted) setState(() => _scanningBle = false);
     }
@@ -201,7 +222,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
     final model = await showDialog<DeviceModel>(
       context: context,
       builder: (context) => SimpleDialog(
-        title: const Text('添加模拟器'),
+        title: const Text('选择模拟器'),
         children: [
           SimpleDialogOption(
             onPressed: () => Navigator.pop(context, DeviceModel.lycheeBcs100),
@@ -233,8 +254,9 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
             : null,
       );
       _simulators[simulator.serial] = model;
+      setState(() => _deviceMessage = null);
     } catch (error) {
-      _showMessage('添加模拟器失败：$error');
+      setState(() => _deviceMessage = '添加模拟器失败。请重试。\n$error');
     }
   }
 
@@ -247,14 +269,15 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
       )
       .firstOrNull;
 
-  String _deviceLabel(DeviceInfo device) {
+  String _deviceName(DeviceInfo device) {
     final model = _simulators[device.serial];
-    if (model != null) {
-      return '模拟 · ${_simulatorNames[model]} · ${device.serial}';
-    }
-    return device.name.isEmpty
-        ? device.serial
-        : '${device.name} · ${device.serial}';
+    return _simulatorNames[model] ??
+        (device.name.isEmpty ? 'EEG 设备' : device.name);
+  }
+
+  String _deviceDetails(DeviceInfo device) {
+    final source = _simulators.containsKey(device.serial) ? '模拟' : '实际设备';
+    return '$source · ${device.serial}';
   }
 
   void _start() {
@@ -266,7 +289,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
     try {
       final eeg = _eegStream(serial);
       if (eeg == null) {
-        _showMessage('所选设备没有可用的 EEG 数据流');
+        setState(() => _acquisitionError = '所选设备暂无可用的 EEG 数据。请检查设备后重试。');
         return;
       }
       final channels = axon.deviceStreamChannels(serial, eeg.id);
@@ -293,13 +316,37 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
         ],
         simulated: _simulators.containsKey(serial),
       );
+      final firstFrame = subscription.signal
+          .where((block) => block.frameCount > 0)
+          .take(1)
+          .listen(
+            (_) {
+              if (mounted && identical(_subscription, subscription)) {
+                setState(() {
+                  _receivedData = true;
+                  _acquisitionError = null;
+                });
+              }
+            },
+            onError: (Object error) {
+              if (mounted && identical(_subscription, subscription)) {
+                setState(
+                  () => _acquisitionError = '读取 EEG 数据失败。请停止采集后重试。\n$error',
+                );
+              }
+            },
+          );
       setState(() {
         _session = session;
         _subscription = subscription;
+        _firstFrame = firstFrame;
         _trendMonitor = trendMonitor;
         _channelLabels = labels;
         _channelUnits = [for (final channel in channels) channel.unit.trim()];
         _channel = 0;
+        _receivedData = false;
+        _sampleRateHz = eeg.sampleRateHz;
+        _acquisitionError = null;
       });
     } catch (error) {
       try {
@@ -307,13 +354,15 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
       } catch (cleanupError) {
         debugPrint('关闭未启动的采集会话失败：$cleanupError');
       }
-      _showMessage('启动采集失败：$error');
+      setState(() => _acquisitionError = '启动采集失败。请检查设备后重试。\n$error');
     }
   }
 
   void _stop() {
     final session = _session;
     final trendMonitor = _trendMonitor;
+    _firstFrame?.cancel();
+    _firstFrame = null;
     setState(() {
       _session = null;
       _subscription = null;
@@ -321,6 +370,10 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
       _channelLabels = const [];
       _channelUnits = const [];
       _channel = 0;
+      _receivedData = false;
+      _hasStopped = true;
+      _sampleRateHz = null;
+      _acquisitionError = null;
     });
     try {
       try {
@@ -329,7 +382,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
         session?.dispose();
       }
     } catch (error) {
-      _showMessage('停止采集失败：$error');
+      setState(() => _acquisitionError = '停止采集失败：$error');
     }
   }
 
@@ -378,6 +431,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
     _blePoll?.cancel();
     _bleCapture?.dispose();
     _deviceWatch?.cancel();
+    _firstFrame?.cancel();
     try {
       _trendMonitor?.dispose();
     } finally {
@@ -390,7 +444,7 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(_acquisitionStep ? '2 / 2  数据采集' : '1 / 2  选择设备'),
+        title: Text(_acquisitionStep ? '数据采集' : 'Axon EEG'),
         leading: _acquisitionStep
             ? IconButton(
                 tooltip: _running ? '请先停止采集' : '返回选择设备',
@@ -417,186 +471,319 @@ class _AxonDemoScreenState extends State<AxonDemoScreen> {
   }
 
   Widget _buildDeviceSelection() {
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 280,
-              child: DropdownButton<String>(
-                isExpanded: true,
-                value: _selectedSerial,
-                hint: Text(_devices.isEmpty ? '暂无已连接设备' : '选择采集设备'),
-                items: [
-                  for (final device in _devices)
-                    DropdownMenuItem(
-                      value: device.serial,
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 24, 20, 28),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Semantics(
+                header: true,
+                child: Text(
+                  '选择采集设备',
+                  style: theme.textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '连接 EEG 设备，或用模拟信号体验实时采集。',
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 24),
+              Material(
+                color: scheme.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide(color: scheme.outlineVariant),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: _devices.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          '暂无可选设备',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                      )
+                    : RadioGroup<String>(
+                        groupValue: _selectedSerial,
+                        onChanged: (serial) => setState(() {
+                          _selectedSerial = serial;
+                          _deviceMessage = null;
+                        }),
+                        child: Column(
+                          children: [
+                            for (final (index, device) in _devices.indexed) ...[
+                              if (index > 0)
+                                const Divider(
+                                  height: 1,
+                                  indent: 16,
+                                  endIndent: 16,
+                                ),
+                              RadioListTile<String>(
+                                value: device.serial,
+                                selected: device.serial == _selectedSerial,
+                                selectedTileColor: scheme.primaryContainer,
+                                title: Text(_deviceName(device)),
+                                subtitle: Text(_deviceDetails(device)),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+              ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  if (_supportsBle)
+                    OutlinedButton.icon(
+                      onPressed: _bleCapture != null
+                          ? () => _disconnectBle()
+                          : _scanningBle || _discoveryError != null
+                          ? null
+                          : _connectBle,
+                      icon: const Icon(Icons.bluetooth),
+                      label: Text(_bleCapture == null ? '连接蓝牙设备' : '断开蓝牙设备'),
+                    ),
+                  OutlinedButton.icon(
+                    onPressed: _discoveryError == null && !_scanningBle
+                        ? _addSimulator
+                        : null,
+                    icon: const Icon(Icons.science_outlined),
+                    label: const Text('使用模拟器'),
+                  ),
+                ],
+              ),
+              for (final message in [
+                _deviceMessage,
+                _bleMessage,
+                _discoveryError,
+              ])
+                if (message != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Semantics(
+                      liveRegion: true,
                       child: Text(
-                        _deviceLabel(device),
-                        overflow: TextOverflow.ellipsis,
+                        message,
+                        style: TextStyle(
+                          color: message == _discoveryError
+                              ? scheme.error
+                              : scheme.onSurfaceVariant,
+                        ),
                       ),
                     ),
-                ],
-                onChanged: (serial) => setState(() => _selectedSerial = serial),
-              ),
-            ),
-
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              alignment: WrapAlignment.center,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: _discoveryError == null ? _addSimulator : null,
-                  icon: const Icon(Icons.add),
-                  label: const Text('添加模拟器'),
-                ),
-                if (Platform.isWindows ||
-                    Platform.isLinux ||
-                    Platform.isAndroid)
-                  OutlinedButton.icon(
-                    onPressed: _bleCapture != null
-                        ? () => _disconnectBle()
-                        : _scanningBle || _discoveryError != null
-                        ? null
-                        : _connectBle,
-                    icon: const Icon(Icons.bluetooth),
-                    label: Text(_bleCapture == null ? '连接蓝牙设备' : '断开蓝牙设备'),
                   ),
-              ],
-            ),
-            if (_discoveryError case final error?)
-              Text(
-                error,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              const SizedBox(height: 24),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: FilledButton(
+                  onPressed: _selectedSerial == null || _scanningBle
+                      ? null
+                      : () => setState(() {
+                          _hasStopped = false;
+                          _acquisitionError = null;
+                          _acquisitionStep = true;
+                        }),
+                  child: const Text('进入数据采集'),
+                ),
               ),
-            if (_bleMessage case final message?) Text(message),
-            const SizedBox(height: 20),
-            FilledButton(
-              onPressed: _selectedSerial == null || _scanningBle
-                  ? null
-                  : () => setState(() => _acquisitionStep = true),
-              child: const Text('进入数据采集'),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _buildAcquisition() {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final device = _devices.firstWhere(
       (device) => device.serial == _selectedSerial,
     );
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(8),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
+    final (status, statusIcon) = switch ((
+      _running,
+      _receivedData,
+      _hasStopped,
+    )) {
+      (true, true, _) => ('正在采集', Icons.sensors),
+      (true, false, _) => ('等待 EEG 数据', Icons.schedule),
+      (false, _, true) => ('已停止', Icons.stop_circle_outlined),
+      _ => ('待开始', Icons.radio_button_unchecked),
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 16,
+            runSpacing: 8,
             children: [
-              Text(_deviceLabel(device)),
-              FilledButton.icon(
-                onPressed: _running || _selectedSerial == null ? null : _start,
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('开始'),
-              ),
-              FilledButton.tonalIcon(
-                onPressed: _running ? _stop : null,
-                icon: const Icon(Icons.stop),
-                label: const Text('停止'),
-              ),
-              if (_running && _viewMode != 3)
-                DropdownButton<int>(
-                  value: _channel,
-                  items: _channelLabels
-                      .asMap()
-                      .entries
-                      .map(
-                        (e) => DropdownMenuItem(
-                          value: e.key,
-                          child: Text(e.value),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: _selectChannel,
-                ),
-              SegmentedButton<int>(
-                segments: const [
-                  ButtonSegment(
-                    value: 0,
-                    label: Text('波形'),
-                    icon: Icon(Icons.show_chart),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _deviceName(device),
+                    style: theme.textTheme.titleLarge,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  ButtonSegment(
-                    value: 1,
-                    label: Text('频谱'),
-                    icon: Icon(Icons.graphic_eq),
-                  ),
-                  ButtonSegment(
-                    value: 2,
-                    label: Text('信号'),
-                    icon: Icon(Icons.insights),
-                  ),
-                  ButtonSegment(
-                    value: 3,
-                    label: Text('趋势'),
-                    icon: Icon(Icons.timeline),
+                  Text(
+                    _deviceDetails(device),
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                 ],
-                selected: {_viewMode},
-                onSelectionChanged: (sel) =>
-                    setState(() => _viewMode = sel.first),
               ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                border: Border.all(color: scheme.outlineVariant),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: ClipRRect(
-                key: ValueKey(_subscription),
-                borderRadius: BorderRadius.circular(8),
-                child: IndexedStack(
-                  index: _viewMode,
-                  sizing: StackFit.expand,
+              Semantics(
+                liveRegion: true,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (_viewMode == 0)
-                      WaveformCanvas(
-                        stream: _subscription?.signal ?? const Stream.empty(),
-                        numChannels: _channelLabels.length,
-                        channelLabels: _channelLabels,
-                        channelUnits: _channelUnits,
-                      )
-                    else
-                      const SizedBox.shrink(),
-                    SpectrumCanvas(
-                      stream: _subscription?.spectrum ?? const Stream.empty(),
-                      channel: _channel,
+                    Icon(statusIcon, size: 18, color: scheme.primary),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        status,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
-                    SignalCanvas(
-                      stream: _subscription?.bandPower ?? const Stream.empty(),
-                      cognitiveStream: _subscription?.cognitive,
-                    ),
-                    if (_viewMode == 3) FrontalTrendPanel(monitor: _trendMonitor),
                   ],
                 ),
               ),
+              FilledButton.icon(
+                onPressed: _running ? _stop : _start,
+                icon: Icon(_running ? Icons.stop : Icons.play_arrow),
+                label: Text(_running ? '停止采集' : '开始采集'),
+              ),
+            ],
+          ),
+          if (_acquisitionError case final error?)
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.only(top: 8),
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(error, style: TextStyle(color: scheme.error)),
+                ),
+              ),
+            ),
+          const SizedBox(height: 12),
+          const Divider(height: 1),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 16,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Wrap(
+                spacing: 6,
+                children: [
+                  for (final (index, name) in const [
+                    '波形',
+                    '频谱',
+                    '信号',
+                    '趋势',
+                  ].indexed)
+                    ChoiceChip(
+                      label: Text(name),
+                      selected: _viewMode == index,
+                      showCheckmark: false,
+                      onSelected: (selected) {
+                        if (selected) setState(() => _viewMode = index);
+                      },
+                    ),
+                ],
+              ),
+              if (_running && (_viewMode == 1 || _viewMode == 2))
+                DropdownButton<int>(
+                  value: _channel,
+                  items: [
+                    for (final (index, label) in _channelLabels.indexed)
+                      DropdownMenuItem(value: index, child: Text(label)),
+                  ],
+                  onChanged: _selectChannel,
+                ),
+              if (_sampleRateHz case final rate?)
+                Text(
+                  '${_channelLabels.length} 通道 · ${rate.toStringAsFixed(rate == rate.roundToDouble() ? 0 : 2)} Hz',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: Material(
+              color: scheme.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: scheme.outlineVariant),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: !_running
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Text(
+                          _hasStopped
+                              ? '选择「开始采集」可继续查看实时数据。'
+                              : '开始采集后，这里会显示实时 EEG 数据。',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    )
+                  : IndexedStack(
+                      key: ValueKey(_subscription),
+                      index: _viewMode,
+                      sizing: StackFit.expand,
+                      children: [
+                        if (_viewMode == 0)
+                          WaveformCanvas(
+                            stream:
+                                _subscription?.signal ?? const Stream.empty(),
+                            numChannels: _channelLabels.length,
+                            channelLabels: _channelLabels,
+                            channelUnits: _channelUnits,
+                          )
+                        else
+                          const SizedBox.shrink(),
+                        SpectrumCanvas(
+                          stream:
+                              _subscription?.spectrum ?? const Stream.empty(),
+                          channel: _channel,
+                        ),
+                        SignalCanvas(
+                          stream:
+                              _subscription?.bandPower ?? const Stream.empty(),
+                          cognitiveStream: _subscription?.cognitive,
+                        ),
+                        if (_viewMode == 3)
+                          FrontalTrendPanel(monitor: _trendMonitor),
+                      ],
+                    ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

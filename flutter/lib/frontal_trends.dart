@@ -271,28 +271,42 @@ class FrontalTrendPanel extends StatelessWidget {
         };
         final status = switch (event?.status) {
           FrontalEegTrendStatus.calibrating =>
-            '正在校准个人基线（${event!.baselineWindows}/${event.baselineTarget}），暂时无法判断。',
+            '正在建立个人基线 · 已完成 ${event!.baselineWindows}/${event.baselineTarget} 个合格窗口',
           FrontalEegTrendStatus.lowQuality when focus != null =>
             '信号质量不足，当前分数仅供参考。',
           FrontalEegTrendStatus.lowQuality => '信号质量不足，暂时无法判断。',
-          FrontalEegTrendStatus.missingData => 'EEG 数据不连续，暂时无法判断。',
+          FrontalEegTrendStatus.missingData => 'EEG 数据不连续。请检查设备连接，等待新数据。',
           FrontalEegTrendStatus.ready => '与本次采集的个人基线比较',
-          _ when monitor.stale => '数据已过期，暂时无法判断。',
-          _ => '正在等待 EEG 数据…暂时无法判断。',
+          _ when monitor.stale => '数据已过期。请检查设备连接，等待新数据。',
+          _ => '正在等待 EEG 数据。',
         };
         final selectedCount = monitor.selected.length;
         final inputOrder = monitor.selected.toList()..sort();
         return ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            Text('专注与疲劳趋势', style: Theme.of(context).textTheme.titleLarge),
+            Semantics(
+              header: true,
+              child: Text(
+                '专注与疲劳趋势',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
             if (monitor.simulated) const Text('模拟 EEG · 仅用于演示'),
             const SizedBox(height: 12),
             if (!monitor.supported)
               const Text('趋势监测需要均匀采样的 EEG 数据。')
             else if (!monitor.running) ...[
-              const Text(
-                '请选择 1 或 3 路实际佩戴在前额的 EEG 通道。开始后请睁眼、放松静坐，采集至少 32 秒（8 个合格窗口）以建立个人基线。',
+              Text(
+                monitor.simulated
+                    ? '请选择 1 或 3 路通道来演示个人基线校准。'
+                    : '请选择实际佩戴在前额的 EEG 通道，共 1 或 3 路。',
+              ),
+              const SizedBox(height: 4),
+              Text(
+                monitor.simulated
+                    ? '取得 8 个合格窗口需要至少 32 秒。'
+                    : '开始后请睁眼静坐，至少采集 32 秒，取得 8 个合格窗口以建立个人基线。',
               ),
               const SizedBox(height: 8),
               Wrap(
@@ -436,11 +450,16 @@ class FrontalTrendPanel extends StatelessWidget {
                   ),
                 ),
               const SizedBox(height: 16),
+              Text(
+                '最近 2 分钟 · 相对个人基线 · 0–100 分，50 为基线',
+                style: Theme.of(
+                  context,
+                ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 8),
               _trend(context, '专注', focus, scheme.primary, true),
               const SizedBox(height: 16),
               _trend(context, '疲劳', fatigue, scheme.tertiary, false),
-              const SizedBox(height: 8),
-              const Text('最近 2 分钟 · 0–100 相对趋势 · 50 为基线'),
             ],
             if (monitor.error case final error?)
               Text(error, style: TextStyle(color: scheme.error)),

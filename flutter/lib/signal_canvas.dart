@@ -3,22 +3,22 @@ import 'dart:async';
 import 'package:axon_dart/axon.dart';
 import 'package:flutter/material.dart';
 
-/// 7 频段颜色（与 axon-debugger BandPowerCanvas 一致）。
+/// 7 频段颜色。
 const _bandColors = [
-  Color(0xFF4285F4), // Delta  蓝
-  Color(0xFF34A853), // Theta  绿
-  Color(0xFFFBBC05), // Alpha  黄
-  Color(0xFFEA4335), // Beta   红
-  Color(0xFF9C27B0), // LowerGamma 紫
-  Color(0xFF00BCD4), // HigherGamma 青
-  Color(0xFFFF9800), // SMR    橙
+  Color(0xFF3D668D), // Delta  蓝
+  Color(0xFF497048), // Theta  绿
+  Color(0xFF88601E), // Alpha  黄
+  Color(0xFF9A484A), // Beta   红
+  Color(0xFF655292), // LowerGamma 紫
+  Color(0xFF256C5B), // HigherGamma 青
+  Color(0xFF9B542F), // SMR    橙
 ];
 
 /// 3 认知指标颜色。
 const _metricColors = [
-  Color(0xFFFFEB3B), // Focus 黄
-  Color(0xFF4CAF50), // Calm  绿
-  Color(0xFF00BCD4), // SQI   青
+  Color(0xFF88601E), // Focus 黄
+  Color(0xFF497048), // Calm  绿
+  Color(0xFF256C5B), // SQI   青
 ];
 
 const _metricLabels = ['Focus', 'Calm', 'SQI'];
@@ -159,7 +159,10 @@ class _SignalPainter extends CustomPainter {
         ),
         textDirection: TextDirection.ltr,
       )..layout();
-      tp.paint(canvas, Offset(x + (barW * 0.85 - tp.width) / 2, topPad + barsH + 2));
+      tp.paint(
+        canvas,
+        Offset(x + (barW * 0.85 - tp.width) / 2, topPad + barsH + 2),
+      );
     }
 
     // ── 下半部分：3 认知指标 ──
@@ -177,7 +180,11 @@ class _SignalPainter extends CustomPainter {
       final labelTp = TextPainter(
         text: TextSpan(
           text: _metricLabels[i],
-          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: _metricColors[i]),
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            color: _metricColors[i],
+          ),
         ),
         textDirection: TextDirection.ltr,
       )..layout();
@@ -188,7 +195,12 @@ class _SignalPainter extends CustomPainter {
       final valTp = TextPainter(
         text: TextSpan(
           text: valStr,
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500, color: textColor),
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w500,
+            color: textColor,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
         textDirection: TextDirection.ltr,
       )..layout();

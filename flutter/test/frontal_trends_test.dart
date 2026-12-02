@@ -170,7 +170,7 @@ void main() {
         await tester.pump();
       }
 
-      expect(find.textContaining('暂时无法判断'), findsOneWidget);
+      expect(find.text('正在等待 EEG 数据。'), findsOneWidget);
       await send(dirty);
       expect(find.textContaining('校准需要 3 路'), findsOneWidget);
       if (monitor.latest!.qualityFailures != null) {

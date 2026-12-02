@@ -27,6 +27,26 @@ void main() {
     );
   });
 
+  testWidgets('device setup fits a narrow window with larger text', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(340, 640);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    await tester.pumpWidget(const AxonDemoApp());
+
+    expect(find.text('选择采集设备'), findsOneWidget);
+    expect(find.text('使用模拟器'), findsOneWidget);
+    final next = find.widgetWithText(FilledButton, '进入数据采集');
+    await tester.ensureVisible(next);
+    expect(tester.widget<FilledButton>(next).onPressed, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final (simulator, channelCount, selectedChannels, readyWindows) in [
     ('BCS100', 1, ['CH1'], 2),
     ('自定义 EEG', 19, ['EEG 1', 'EEG 2', 'EEG 13'], 3),
@@ -41,14 +61,14 @@ void main() {
         }
         final next = find.widgetWithText(FilledButton, '进入数据采集');
         final start = find.ancestor(
-          of: find.text('开始'),
+          of: find.text('开始采集'),
           matching: find.byWidgetPredicate((widget) => widget is FilledButton),
         );
         expect(tester.widget<FilledButton>(next).onPressed, isNull);
         expect(start, findsNothing);
 
         Future<void> addSimulator(String option) async {
-          await tester.tap(find.text('添加模拟器'));
+          await tester.tap(find.text('使用模拟器'));
           await tester.pumpAndSettle();
           await tester.tap(find.text(option));
           await tester.pumpAndSettle();
@@ -57,22 +77,31 @@ void main() {
         await addSimulator('自定义 EEG（19 通道）');
         await addSimulator('BCS100（1 通道）');
 
-        final devices = find.byType(DropdownButton<String>);
-        int deviceCount() =>
-            tester.widget<DropdownButton<String>>(devices).items!.length;
+        final devices = find.byType(RadioListTile<String>);
+        int deviceCount() => devices.evaluate().length;
         await _pumpUntil(tester, () => deviceCount() == 2);
         expect(deviceCount(), 2);
         expect(tester.widget<FilledButton>(next).onPressed, isNull);
         expect(start, findsNothing);
-        await tester.tap(devices);
-        await tester.pumpAndSettle();
-        expect(find.textContaining('模拟 · 自定义 EEG'), findsOneWidget);
-        await tester.tap(find.textContaining('模拟 · $simulator').last);
+        expect(
+          find.widgetWithText(RadioListTile<String>, '自定义 EEG'),
+          findsOneWidget,
+        );
+        await tester.tap(find.widgetWithText(RadioListTile<String>, simulator));
         await tester.pumpAndSettle();
         await tester.tap(next);
         await tester.pumpAndSettle();
         expect(devices, findsNothing);
         expect(tester.widget<FilledButton>(start).onPressed, isNotNull);
+        if (channelCount == 19) {
+          tester.view.physicalSize = const Size(340, 640);
+          tester.view.devicePixelRatio = 1;
+          tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          await tester.pump();
+        }
         await tester.runAsync(() => tester.tap(start));
         await tester.pump();
         expect(
@@ -101,6 +130,16 @@ void main() {
         expect(block?.sampleRateHz, greaterThan(0));
         if (channelCount == 1) expect(block?.sampleRateHz, 250);
         expect(block?.frameCount, greaterThan(0));
+        await _pumpUntil(tester, () => find.text('正在采集').evaluate().isNotEmpty);
+        expect(find.textContaining('Hz'), findsWidgets);
+        expect(find.text('停止采集').hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        if (channelCount == 19) {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+          tester.platformDispatcher.clearTextScaleFactorTestValue();
+          await tester.pump();
+        }
 
         await tester.tap(find.text('频谱'));
         await tester.pump();
@@ -217,13 +256,19 @@ void main() {
         await tester.pump();
         expect(find.text('停止趋势监测'), findsOneWidget);
 
-        await tester.tap(find.text('停止'));
+        await tester.tap(find.text('停止采集'));
         await tester.pump();
+        expect(find.text('已停止'), findsOneWidget);
         expect(tester.widget<FilledButton>(start).onPressed, isNotNull);
         await tester.tap(find.byTooltip('返回选择设备'));
         await tester.pumpAndSettle();
         expect(deviceCount(), 2);
-        expect(tester.widget<DropdownButton<String>>(devices).value, isNotNull);
+        expect(
+          tester
+              .widget<RadioGroup<String>>(find.byType(RadioGroup<String>))
+              .groupValue,
+          isNotNull,
+        );
         expect(find.text('趋势'), findsNothing);
         expect(find.text('停止趋势监测'), findsNothing);
         await tester.pumpWidget(const SizedBox.shrink());
@@ -301,7 +346,7 @@ void main() {
     expect(
       chart,
       paints
-        ..line(p1: const Offset(108, 30), p2: const Offset(400, 30))
+        ..line(p1: const Offset(108, 30), p2: const Offset(384, 30))
         ..line(p1: const Offset(108, 50), p2: const Offset(108, 10))
         ..line(p1: const Offset(104, 50), p2: const Offset(108, 50))
         ..line(p1: const Offset(104, 30), p2: const Offset(108, 30))

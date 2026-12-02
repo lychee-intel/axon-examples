@@ -5,16 +5,15 @@ import 'dart:ui' as ui;
 import 'package:axon_dart/axon.dart';
 import 'package:flutter/material.dart';
 
-/// 通道颜色调色板（与 axon-debugger 保持一致）
 const _palette = [
-  Color(0xFF00CCCC),
-  Color(0xFFCCCC00),
-  Color(0xFFCC00CC),
-  Color(0xFF00CC00),
-  Color(0xFFCC6600),
-  Color(0xFF6600CC),
-  Color(0xFFCC0000),
-  Color(0xFF0066CC),
+  Color(0xFF256C5B),
+  Color(0xFF88601E),
+  Color(0xFF86547C),
+  Color(0xFF497048),
+  Color(0xFF9B542F),
+  Color(0xFF655292),
+  Color(0xFF9A484A),
+  Color(0xFF3D668D),
 ];
 
 /// 实时多通道波形画布：订阅 [stream] 的 SampleBlock，
@@ -235,7 +234,8 @@ class _WaveformCanvasState extends State<WaveformCanvas> {
           baselineColor: scheme.outlineVariant,
           textColor: scheme.onSurfaceVariant,
           channelLabelStyle: TextStyle(
-            fontSize: 9,
+            fontSize: 11,
+            fontFeatures: const [ui.FontFeature.tabularFigures()],
             fontFamilyFallback: theme.textTheme.bodySmall?.fontFamilyFallback,
           ),
         ),
@@ -280,9 +280,11 @@ class _WaveformPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     const leftPad = 108.0;
+    const rightPad = 16.0;
     const bottomPad = 22.0;
     const topPad = 2.0;
-    final plotW = size.width - leftPad;
+    final plotRight = size.width - rightPad;
+    final plotW = plotRight - leftPad;
     final nch = channels.length;
     if (nch == 0 || plotW <= 0) return;
     final totalH = size.height - topPad - bottomPad;
@@ -299,7 +301,7 @@ class _WaveformPainter extends CustomPainter {
       if (c > 0) {
         canvas.drawLine(
           Offset(leftPad, trackTop),
-          Offset(size.width, trackTop),
+          Offset(plotRight, trackTop),
           Paint()
             ..color = baselineColor
             ..strokeWidth = 0.5,
@@ -309,7 +311,7 @@ class _WaveformPainter extends CustomPainter {
       // baseline
       canvas.drawLine(
         Offset(leftPad, trackMid),
-        Offset(size.width, trackMid),
+        Offset(plotRight, trackMid),
         Paint()
           ..color = const Color(0x4D4D4D4D)
           ..strokeWidth = 0.5,
@@ -332,7 +334,7 @@ class _WaveformPainter extends CustomPainter {
         maxLines: 2,
         ellipsis: '…',
       )..layout(maxWidth: 52);
-      labelPainter.paint(canvas, Offset(2, trackMid - labelPainter.height / 2));
+      labelPainter.paint(canvas, Offset(8, trackMid - labelPainter.height / 2));
 
       if (len < 2) continue;
 
@@ -379,7 +381,11 @@ class _WaveformPainter extends CustomPainter {
         final tick = TextPainter(
           text: TextSpan(
             text: label,
-            style: TextStyle(fontSize: 10, color: textColor),
+            style: TextStyle(
+              fontSize: 11,
+              color: textColor,
+              fontFeatures: const [ui.FontFeature.tabularFigures()],
+            ),
           ),
           textDirection: ui.TextDirection.ltr,
         )..layout();
@@ -449,16 +455,20 @@ class _WaveformPainter extends CustomPainter {
     final axisY = size.height - bottomPad;
     canvas.drawLine(
       Offset(leftPad, axisY),
-      Offset(size.width, axisY),
+      Offset(plotRight, axisY),
       Paint()
         ..color = const Color(0x80505050)
         ..strokeWidth = 0.5,
     );
     final totalSec = maxSeconds.toDouble();
-    final tickStep = totalSec <= 4 ? 0.5 : 1.0;
+    final tickStep = totalSec <= 4 && plotW >= totalSec * 64 ? 0.5 : 1.0;
     final numTicks = (totalSec / tickStep).floor();
     final tp = TextPainter(textDirection: ui.TextDirection.ltr);
-    final tickStyle = TextStyle(fontSize: 9, color: textColor);
+    final tickStyle = TextStyle(
+      fontSize: 11,
+      color: textColor,
+      fontFeatures: const [ui.FontFeature.tabularFigures()],
+    );
     for (var t = 0; t <= numTicks; t++) {
       final sec = t * tickStep;
       final x = leftPad + (sec / totalSec) * plotW;
@@ -472,8 +482,10 @@ class _WaveformPainter extends CustomPainter {
           : '${sec.toInt()}s';
       tp.text = TextSpan(text: label, style: tickStyle);
       tp.layout();
-      tp.paint(canvas, Offset(x - tp.width / 2, axisY + 5));
+      final labelX = math.min(x - tp.width / 2, size.width - tp.width - 6);
+      tp.paint(canvas, Offset(labelX, axisY + 5));
     }
+    tp.dispose();
   }
 
   @override
